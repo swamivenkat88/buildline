@@ -147,6 +147,8 @@ textarea.editor { width: 100%; min-height: 60vh; font: 13px/1.55 var(--mono); pa
 .flow .meter i { display: block; height: 100%; }
 .flow .meter .f { background: var(--green); } .flow .meter .b { background: var(--red); }
 .flow .bar { height: 10px; border-radius: 3px; background: var(--accent); }
+.cost .pm-bar { height: 10px; border-radius: 0 4px 4px 0; background: var(--blue); min-width: 2px; }
+.cost .pm-row:hover td { background: var(--blue-soft); }
 .flow .remedy { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--accent-soft); font-size: 13px; }
 .flow .remedy small { display: block; color: var(--ink-2); margin-top: 2px; }
 .waited { margin: 12px 20px 0; font-size: 13px; color: var(--ink-2); }
@@ -355,31 +357,43 @@ function renderFlow() {
   </div>`;
 }
 /** What the line has spent: totals, each feature against its budget, and where the money went. */
+/** "$3.20" per million tokens, or "—" when there are no priced tokens. */
+const perM = (v) => { const t = (v?.tokens || 0) - (v?.unpriced || 0); return t > 0 && v.usd > 0 ? (v.usd / t) * 1e6 : null; };
+const pmText = (n) => (n == null ? '—' : money(n));
 function renderCost() {
   const C = S.insights.spend;
   const rows = S.features.filter((f) => f.budget && (f.budget.spent || f.budget.cap != null)).sort((a, b) => b.budget.ratio - a.budget.ratio || b.budget.spent - a.budget.spent);
   const delta = (f) => { const d = f.budget.spent - (before[f.id] ?? f.budget.spent); return d > 0.005 ? `<span class="delta" title="since the dashboard last refreshed">+${money(d)}</span>` : ''; };
   const meter = (b) => (b.cap ? `<div class="meter" title="${Math.round(b.ratio * 100)}% of ${money(b.cap)}"><i class="${b.over ? 'o' : b.warn ? 'w' : 'f'}" style="width:${Math.min(100, b.ratio * 100)}%"></i></div>` : '');
-  const table = rows.length ? `<table><thead><tr><th>Feature</th><th>Type</th><th>Station</th><th class="n">Spent</th><th class="n">Budget</th><th></th><th class="n">Tokens</th><th></th></tr></thead><tbody>${rows.map((f) => {
+  const table = rows.length ? `<table><thead><tr><th>Feature</th><th>Type</th><th>Station</th><th class="n">Spent</th><th class="n">Budget</th><th></th><th class="n">Tokens</th><th class="n" title="USD per million input + output tokens">$/1M</th><th></th></tr></thead><tbody>${rows.map((f) => {
     const b = f.budget, t = f.usage?.tokens || {};
-    return `<tr><td><button class="card-link" data-open="${esc(f.id)}" style="border:0;background:none;padding:0;text-align:left;color:inherit"><span style="font:12px var(--mono);color:var(--ink-3)">${esc(f.id)}</span> ${esc(f.title)}</button></td><td><span class="chip type-${esc(f.type)}">${esc(f.type)}</span></td><td>${esc(f.status)}</td><td class="n">${money(b.spent)}</td><td class="n zero">${b.cap != null ? money(b.cap) : '—'}</td><td style="width:18%">${meter(b)}</td><td class="n zero">${((t.input || 0) + (t.output || 0)).toLocaleString()}</td><td>${delta(f)}</td></tr>`;
+    return `<tr><td><button class="card-link" data-open="${esc(f.id)}" style="border:0;background:none;padding:0;text-align:left;color:inherit"><span style="font:12px var(--mono);color:var(--ink-3)">${esc(f.id)}</span> ${esc(f.title)}</button></td><td><span class="chip type-${esc(f.type)}">${esc(f.type)}</span></td><td>${esc(f.status)}</td><td class="n">${money(b.spent)}</td><td class="n zero">${b.cap != null ? money(b.cap) : '—'}</td><td style="width:18%">${meter(b)}</td><td class="n zero">${((t.input || 0) + (t.output || 0)).toLocaleString()}</td><td class="n">${pmText(perM({ usd: b.spent, tokens: (t.input || 0) + (t.output || 0) - (f.usage?.unpriced || 0) }))}</td><td>${delta(f)}</td></tr>`;
   }).join('')}</tbody></table>` : '<p class="empty">Nothing spent yet. Spend is recorded at the end of each agent turn (Claude Code, Cursor), after headless runs (Codex, Gemini), or with <code>feature.mjs usage</code>.</p>';
   const split = (title, bucket) => {
     const list = Object.entries(bucket).sort((a, b) => b[1].usd - a[1].usd || b[1].tokens - a[1].tokens);
     const max = Math.max(0.0001, ...list.map(([, v]) => v.usd));
     return `<section><h2>${title}</h2>${list.length ? `<table><tbody>${list.map(([k, v]) => `<tr><td style="width:10em">${esc(k)}</td><td><div class="bar" style="width:${(v.usd / max) * 100}%"></div></td><td class="n" style="width:6em">${money(v.usd)}</td><td class="n zero" style="width:8em">${v.tokens.toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">—</p>'}</section>`;
   };
+  // Cost per 1M tokens: one bar per bucket, largest first; buckets with nothing priced are listed, not drawn.
+  const pmChart = (title, bucket) => {
+    const list = Object.entries(bucket).map(([k, v]) => [k, v, perM(v)]).sort((a, b) => (b[2] ?? -1) - (a[2] ?? -1));
+    const max = Math.max(0.0001, ...list.map(([, , n]) => n || 0));
+    return `<section><h2>${title}</h2>${list.length ? `<table aria-label="Cost per million tokens, ${esc(title.toLowerCase())}"><tbody>${list.map(([k, v, n]) => `<tr class="pm-row" title="${esc(k)}: ${n == null ? 'no priced tokens' : `${money(n)} per 1M tokens`} · ${money(v.usd)} for ${v.tokens.toLocaleString()} tokens"><td style="width:10em">${esc(k)}</td><td>${n == null ? '<span class="zero" style="font-size:12px">no price</span>' : `<div class="pm-bar" style="width:${(n / max) * 100}%"></div>`}</td><td class="n" style="width:6em">${pmText(n)}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">—</p>'}</section>`;
+  };
   const budgets = S.config.budgets || {};
   const caps = Object.keys(budgets).length ? Object.entries(budgets).map(([k, v]) => `${esc(k)} ${money(v)}`).join(' · ') : 'none set (<code>budgets</code> in buildline.json)';
   return `<div class="flow cost">
     <div class="tiles">
       <div class="tile"><small>Spent</small><b>${money(C.usd)}</b><small>${C.tokens.toLocaleString()} tokens${C.unpriced ? ` · ${C.unpriced.toLocaleString()} unpriced` : ''}</small></div>
+      <div class="tile"><small>Per 1M tokens</small><b>${pmText(C.perMillion)}</b><small>USD per million input + output tokens${C.unpriced ? ', unpriced left out' : ''}</small></div>
       <div class="tile"><small>Budgeted (open and shipped)</small><b>${money(C.budgeted)}</b><small>per type: ${caps}</small></div>
       <div class="tile"><small>Over budget</small><b style="color:${C.over.length ? 'var(--red)' : 'inherit'}">${C.over.length}</b><small>${C.over.length ? `blocked until approved: ${C.over.map(esc).join(', ')}` : 'none blocked'}</small></div>
       <div class="tile"><small>Near the cap (80%+)</small><b>${C.warn.length}</b><small>${C.warn.map(esc).join(', ') || '—'}</small></div>
     </div>
     <section><h2>By feature</h2><p class="sub">Spend against each feature's budget. Over the cap, a feature is blocked until someone approves more.</p>${table}</section>
     <div class="splits">${split('By station', C.byStation)}${split('By model', C.byModel)}${split('By type', C.byType)}</div>
+    <section><h2>Cost per 1M tokens</h2><p class="sub">USD per million priced input + output tokens; tokens with no price are left out. Cache reads and writes are in the cost but not the token count, so cache-heavy sessions read higher. Hover a bar for the totals behind it.</p></section>
+    <div class="splits">${pmChart('By model', C.byModel)}${pmChart('By station', C.byStation)}${pmChart('By type', C.byType)}</div>
   </div>`;
 }
 async function renderContext() {
@@ -424,7 +438,7 @@ async function renderDrawer() {
       : '<p class="empty">No tasks yet. The plan station writes them.</p>';
   } else if (drawerTab === 'cost') {
     const u = f.usage || {}, b = f.budget || {};
-    const list = (title, bucket) => Object.keys(bucket || {}).length ? `<h3>${title}</h3><table>${Object.entries(bucket).sort((x, y) => y[1].usd - x[1].usd).map(([k, v]) => `<tr><td>${esc(k)}</td><td style="text-align:right">${money(v.usd)}</td><td style="text-align:right;color:var(--ink-3)">${v.tokens.toLocaleString()} tokens</td></tr>`).join('')}</table>` : '';
+    const list = (title, bucket) => Object.keys(bucket || {}).length ? `<h3>${title}</h3><table>${Object.entries(bucket).sort((x, y) => y[1].usd - x[1].usd).map(([k, v]) => `<tr><td>${esc(k)}</td><td style="text-align:right">${money(v.usd)}</td><td style="text-align:right;color:var(--ink-3)">${v.tokens.toLocaleString()} tokens</td><td style="text-align:right;color:var(--ink-3)">${pmText(perM(v))}/1M</td></tr>`).join('')}</table>` : '';
     body = `<div class="md"><p><strong>${money(b.spent)}</strong>${b.cap != null ? ` of ${money(b.cap)} (${Math.round(b.ratio * 100)}%)${f.approvals?.budget ? `, raised by ${esc(f.approvals.budget.by)}` : ''}` : ' · no budget for this type'}${b.unpriced ? ` · ${b.unpriced.toLocaleString()} tokens with no price (add the model to <code>pricing</code> in buildline.json)` : ''}</p>${list('By station', u.byStation)}${list('By model', u.byModel)}${!u.byModel ? '<p class="empty">Nothing recorded yet.</p>' : ''}</div>`;
   } else {
     body = `<ul class="history">${(f.history || []).slice().reverse().map((h) => `<li><time>${esc((h.at || '').slice(0, 16).replace('T', ' '))}</time><strong>${esc(h.station)}</strong> · ${esc(h.note)}</li>`).join('')}</ul>`;

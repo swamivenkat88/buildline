@@ -897,6 +897,11 @@ test('budgets: usage from any harness, a warning at 80%, a block at the cap unti
   const json = JSON.parse(spawnSync(process.execPath, [bin, 'insights', '--json', '-C', root], { encoding: 'utf8' }).stdout);
   assert.equal(json.spend.usd, 10.5);
   assert.equal(json.spend.byModel['claude-opus-5-5'].usd, 6.5);
+  // USD per million input + output tokens; unpriced tokens are left out of the total rate.
+  assert.equal(json.spend.byModel['gpt-5-codex'].perMillion, (4 / 1.3e6) * 1e6);
+  assert.equal(json.spend.byModel['local-llama'].perMillion, null);
+  assert.equal(json.spend.byStation.spec.perMillion, (10.5 / (1301020 - 1000)) * 1e6);
+  assert.equal(json.spend.perMillion, (10.5 / (1301020 - 1000)) * 1e6);
 });
 
 test('hooks: Claude Code spend is booked per turn from the transcript, and edits stop at the cap', () => {

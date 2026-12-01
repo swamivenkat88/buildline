@@ -552,6 +552,7 @@ export function addUsage(data, row, config) {
     const b = (bucket[key] ??= { usd: 0, tokens: 0 });
     b.usd = Number((b.usd + (cost || 0)).toFixed(6));
     b.tokens += count;
+    if (cost == null) b.unpriced = (b.unpriced || 0) + count;
   };
   add((u.byStation ??= {}), row.station || data.status);
   add((u.byModel ??= {}), row.model || 'unknown');

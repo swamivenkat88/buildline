@@ -130,15 +130,20 @@ export function waits(feature, { at = Date.now(), waitingNow = false } = {}) {
   };
 }
 
+/** USD per million tokens (input + output), or null with no tokens or nothing priced. */
+export const perMillion = (usd, tokens) => (tokens > 0 && usd > 0 ? (usd / tokens) * 1e6 : null);
+
 /**
  * What the line has spent, from each feature's usage: totals, by station, model and
- * type, and the features at or near their budget. Unpriced tokens are counted apart.
+ * type, and the features at or near their budget. Unpriced tokens are counted apart,
+ * and `perMillion` (USD per million input + output tokens) leaves them out.
  */
 export function spend(features, config) {
-  const add = (bucket, key, usd, tokens) => {
-    const b = (bucket[key] ??= { usd: 0, tokens: 0 });
+  const add = (bucket, key, usd, tokens, unpriced = 0) => {
+    const b = (bucket[key] ??= { usd: 0, tokens: 0, unpriced: 0 });
     b.usd += usd;
     b.tokens += tokens;
+    b.unpriced += unpriced;
   };
   const out = { usd: 0, tokens: 0, unpriced: 0, budgeted: 0, byStation: {}, byModel: {}, byType: {}, over: [], warn: [] };
   for (const f of features) {
@@ -152,10 +157,12 @@ export function spend(features, config) {
     out.usd += u.usd || 0;
     out.tokens += tokens;
     out.unpriced += u.unpriced || 0;
-    add(out.byType, f.type, u.usd || 0, tokens);
-    for (const [k, v] of Object.entries(u.byStation || {})) add(out.byStation, k, v.usd, v.tokens);
-    for (const [k, v] of Object.entries(u.byModel || {})) add(out.byModel, k, v.usd, v.tokens);
+    add(out.byType, f.type, u.usd || 0, tokens, u.unpriced || 0);
+    for (const [k, v] of Object.entries(u.byStation || {})) add(out.byStation, k, v.usd, v.tokens, v.unpriced || 0);
+    for (const [k, v] of Object.entries(u.byModel || {})) add(out.byModel, k, v.usd, v.tokens, v.unpriced || 0);
   }
+  out.perMillion = perMillion(out.usd, out.tokens - out.unpriced);
+  for (const bucket of [out.byStation, out.byModel, out.byType]) for (const v of Object.values(bucket)) v.perMillion = perMillion(v.usd, v.tokens - v.unpriced);
   return out;
 }
 
