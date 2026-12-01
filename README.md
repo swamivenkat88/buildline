@@ -5,22 +5,21 @@
   <img alt="Buildline" src="docs/assets/logo-light.svg" width="520">
 </picture>
 
-**Install an AI software factory into any project, in one command.**
+**Install an AI software factory into any repo, for any coding agent.**
 
-A spec-driven pipeline that coding agents follow from idea to merged PR, with real quality gates,<br>
-independent verification, and a clear place for developers, designers and product managers.
+A spec-driven pipeline that agents follow from idea to merged PR: work routed by size,<br>
+real quality gates, independent verification, a budget per feature, and a clear place for developers, designers and product managers.
 
-[![npm](https://img.shields.io/npm/v/buildline?color=e5a400&label=npm)](https://www.npmjs.com/package/buildline)
 [![node](https://img.shields.io/badge/node-%E2%89%A520.12-5d5a54)](#requirements)
 [![license](https://img.shields.io/badge/license-MIT-5d5a54)](LICENSE)
 
-**Works with** Claude Code · Codex · Cursor · Gemini CLI · GitHub Copilot · anything that reads `AGENTS.md`
+**Works with** Claude Code · Cursor · Codex · Antigravity · Gemini CLI · GitHub Copilot · anything that reads `AGENTS.md`
 
 ```bash
-npx buildline
+npx github:swamivenkat88/buildline
 ```
 
-**[Website & docs](https://julianoczkowski.github.io/buildline/)** · [Quick start](#quick-start) · [How it works](#how-it-works) · [Models per station](#models-per-station) · [Watch](#watch-the-line) · [Dashboard](#the-dashboard) · [Upgrading](#upgrading)
+[Quick start](#quick-start-5-minutes) · [The workflow](#the-workflow) · [Your agent](#set-it-up-for-your-agent) · [Daily use](#daily-use) · [Budgets & cost](#budgets-and-cost) · [Dashboard](#the-dashboard) · [Concepts](#concepts-in-one-page) · [Troubleshooting](#troubleshooting)
 
 </div>
 
@@ -31,158 +30,275 @@ npx buildline
   <img alt="The Buildline dashboard: features moving through spec, design, plan, build, verify, review and ship" src="docs/assets/dashboard-light.png">
 </picture>
 
-## Why Buildline
+> This is a fork of [julianoczkowski/buildline](https://github.com/julianoczkowski/buildline) that adds per-feature budgets and spend tracking, a Cost dashboard, a `change` type between fix and feature, full-route paths, and hooks and skills for Cursor, Codex and Antigravity. Run it straight from GitHub with `npx github:swamivenkat88/buildline`. Every command below that says `npx buildline` works the same way with `npx github:swamivenkat88/buildline`.
+
+## Why
 
 Coding agents can build most of a feature now, but only when the repo gives them three things most repos don't:
 
 | | Without it | With Buildline |
 |---|---|---|
-| **A definition of done** | "Make saved carts work." | Requirements and Given/When/Then scenarios a human owns, locked while the agent builds. |
+| **A definition of done** | "Make saved carts work." | Requirements and Given/When/Then scenarios a person owns, locked while the agent builds. |
 | **A way to check the work** | "It works on my end." | Your lint, types, tests and build as gates, plus a verifier that never saw the code being written. |
-| **Memory between sessions** | Every chat starts from zero. | Specs, task lists with `passes` flags and progress logs on disk, so any session picks up where the last one stopped. |
+| **Memory between sessions** | Every chat starts from zero. | Specs, task lists with `passes` flags and progress logs on disk, so any session, in any tool, picks up where the last one stopped. |
+| **A limit** | The bill arrives at the end of the month. | A budget per feature. Spend is booked as it happens; at the cap the feature stops until someone approves more. |
 
 And it's sized to the change: a typo doesn't go through a six-document ceremony, and an epic gets split before anyone writes code.
 
-## Quick start
+## Quick start (5 minutes)
+
+**1. Install into your repo.** Works in an empty folder or a ten-year-old monorepo. Nothing is written until you confirm.
 
 ```bash
-cd your-project            # empty folder or a ten-year-old monorepo
-npx buildline              # detects your stack, asks 5 questions, shows every file before writing
+cd your-repo
+npx github:swamivenkat88/buildline init
 ```
 
-Then, in Claude Code:
+It detects your stack and gates (lint, typecheck, test, build), asks which agents you use, how much they may do alone, and shows every file before writing. Non-interactive:
+
+```bash
+npx github:swamivenkat88/buildline init -y --agents claude,cursor,codex,antigravity --autonomy 2
+```
+
+**2. Map the codebase** (existing repo) or **set it up** (new one). In your agent:
+
+| Claude Code | Cursor · Antigravity | Codex | Any other agent |
+|---|---|---|---|
+| `/buildline-onboard` | `/buildline-onboard` | `$buildline-onboard` | *"Follow `.buildline/stations/onboard.md`"* |
+
+It fills `.buildline/context/` (product, architecture, design system) and checks the gates really run.
+
+**3. Start your first piece of work.**
 
 ```text
-/buildline-onboard                         new project: interview + scaffold · existing: map the codebase
 /buildline-new Let users save carts for later
-/buildline                                 where things stand and what's next, any time
 ```
 
-Not on Claude Code? Ask your agent to *"follow `.buildline/stations/buildline.md`"*. Every station is a plain markdown playbook.
+The intake sizes it (`fix`, `change`, `feature` or `epic`), opens `.buildline/features/001-…/` and tells you the next command. From then on, `/buildline` (or `$buildline` in Codex) always says where things stand and what's next.
 
-## How it works
-
-```mermaid
-flowchart LR
-    I(["idea"]) --> N["intake"]
-    N -->|feature| S["spec · PM"]
-    N -->|fix| B
-    N -->|epic| X["split into features"]
-    S --> D["design · designer"] --> P["plan · eng"] --> B["build · agent"]
-    B --> V["verify · independent agent"] --> R["review · agent + human"] --> SH(["ship · human merges"])
-    V -. failures become tasks .-> B
-    R -. blockers become tasks .-> B
-```
-
-Every change is one folder, `.buildline/features/004-saved-carts/`:
-
-- **`spec.md`**: brief, requirements, acceptance scenarios, design, plan. Aim for one screen.
-- **`feature.json`**: status, approvals, and tasks that only flip to `"passes": true` on evidence.
-- **`progress.md`**: an append-only log, so the next session (human or agent) knows what happened.
-
-## Built for the whole team
-
-| | Start with | You own |
-|---|---|---|
-| **Product managers** | `npx buildline ui`, `/buildline-new`, `/buildline-spec` | requirements, acceptance scenarios, spec approval |
-| **Designers** | `context/design.md`, `/buildline-design` with a Figma link or screenshots | flows, states, components, design approval |
-| **Developers** | `/buildline`, `/buildline-build`, `npx buildline run <id>` | technical design, the plan, the merge |
-
-Role guides: [product managers](docs/for-product-managers.md) · [designers](docs/for-designers.md) · [developers](docs/for-developers.md)
-
-## Models per station
-
-Pick the model for each job: Fable to plan, Opus to build, Codex to review, or anything else your tools support. Buildline doesn't ship a model list. The picker reads what's available from your installed Claude Code and the Anthropic API, and you can always type a model in, so new models work on day one.
+**4. Watch it.**
 
 ```bash
-npx buildline models                               # pick by phase or per station
-npx buildline models set planning fable            # spec, design, plan
-npx buildline models set building claude-opus-5-5  # build
-npx buildline models check                         # what each choice resolves to today
+npx buildline ui        # dashboard on http://127.0.0.1:4545: board, flow, cost, context
+npx buildline watch     # the same picture in the terminal
+npx buildline status    # one-shot board with spend per feature
 ```
+
+**5. Check the install.**
+
+```bash
+npx buildline doctor
+```
+
+## The workflow
+
+Every change moves through stations. Its **type** decides which ones it goes through, and the feature script refuses any shortcut a type isn't allowed.
+
+```mermaid
+flowchart TD
+    idea(["idea or bug"]) --> intake{"intake<br/>sizes the change"}
+    intake -->|fix| build
+    intake -->|change| spec2["spec · PM"]
+    intake -->|feature| spec["spec · PM"]
+    intake -->|epic| split["spec, then split<br/>into child features"]
+    spec --> design["design · designer + eng"] --> plan["plan · eng"]
+    spec2 --> plan
+    plan --> build["build · agent<br/>task by task behind the gates"]
+    build --> verify["verify · independent agent"]
+    verify --> review["review · agent + human"]
+    review --> ship(["ship · a person merges"])
+    verify -. failures become tasks .-> build
+    review -. findings become tasks .-> build
+    budget{{"budget cap<br/>blocks any station"}} -.-> build
+
+    classDef gate fill:#fdf3d4,stroke:#e5a400,color:#1d1c1a
+    class intake,budget gate
+```
+
+| Type | When | Stations | Approvals it needs |
+|---|---|---|---|
+| `fix` | A bug or small, well-understood change, ~1 file, no new UX | build → verify → review → ship | none before build |
+| `change` | Several files, but no new UX and no architecture decision | spec → plan → build → verify → review → ship | spec, plan (by autonomy) |
+| `feature` | New behaviour or UI, several modules, a product or design decision | spec → design → plan → build → verify → review → ship | spec, design, plan (by autonomy) |
+| `epic` | More than one PR | spec, then split into child features | closes when every child is done or dropped |
+
+Routing is enforced, not advisory:
+
+- **A type can't enter a station it skips.** Moving a `change` into design is refused with the fix: re-size it.
+- **Re-sizing sends work back.** `feature.mjs type <id> feature` on a change at plan returns it to design, the station it skipped.
+- **Risky paths need the full route.** A `fix` or `change` whose plan or commits touch `routing.feature` paths (by default your `review.sensitive` paths) is refused at its next move until it's re-sized to `feature`.
+- **Sensitive paths need a person.** Anything touching `review.sensitive` can't ship until someone approves the exact commit.
+- **Review can send work back three times.** After that, a person decides whether to keep fixing or rethink.
+
+Each feature is one folder: `.buildline/features/004-saved-carts/`
+
+- `spec.md`: brief, requirements, acceptance scenarios, design, plan, verification, review. Aim for one screen.
+- `feature.json`: status, type, approvals, tasks (each flips to `"passes": true` only on evidence), spend, history.
+- `progress.md`: an append-only log, so the next session (human or agent, in any tool) knows what happened.
+
+## Set it up for your agent
+
+One install serves every agent: `AGENTS.md` carries the rules, `.buildline/stations/*.md` the playbooks, and `.buildline/bin/feature.mjs` records state and enforces approvals, routing and budgets for everyone. On top of that, each harness gets what it supports:
+
+| | Claude Code | Cursor | Codex | Antigravity |
+|---|---|---|---|---|
+| **Install with** | `--agents claude` | `--agents cursor` | `--agents codex` | `--agents antigravity` |
+| **Instructions** | `CLAUDE.md` → `AGENTS.md` | `.cursor/rules/buildline.mdc` + `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
+| **Station commands** | `/buildline-*` skills | `/buildline-*` (`.agents/skills`) | `$buildline-*` (`.agents/skills`) | `/buildline-*` (`.agents/skills`) |
+| **Hooks file** | `.claude/settings.json` | `.cursor/hooks.json` | `.codex/hooks.json` | `.agents/hooks.json` |
+| **Spend recorded from** | the transcript's own USD cost, subagents included | tokens on each turn's `stop` | tokens on every model request | headless runs (`buildline step … --headless`) |
+| **Guards** (acceptance lock, plan scope, locked tests, no hand edits to feature.json, budget) | yes | yes | yes, Codex 0.117+ with trusted hooks | yes, where Antigravity runs `PreToolUse` |
+| **Subagents** (critic, verifier, reviewer…) | native | playbooks run them inline | playbooks run them inline | playbooks run them inline |
+| **Live board** (working / waiting) | yes | yes | yes | from tool calls |
+
+Hook files are merged next to your own entries, and `npx buildline remove` takes out only ours.
+
+<details>
+<summary><b>Per-harness notes</b></summary>
+
+- **Claude Code.** Most complete: skills, subagents in clean contexts, hooks, `/goal` autopilot (`npx buildline run <id>`).
+- **Cursor.** Hooks need a recent Cursor. Its hooks don't report subagent tokens, so leave some headroom in budgets. Headless: `models set review cursor` routes the review station to `cursor-agent -p`.
+- **Codex.** Hooks arrived in 0.99, `PreToolUse` in 0.117. Codex loads project hooks only once you trust the project and approve each hook in `/hooks` (re-approve after `buildline update` changes them). On older Codex, rules and the feature script still apply; spend comes from headless runs. Codex reports no USD: add its models to `pricing`.
+- **Antigravity.** Reads `AGENTS.md` and `.agents/skills`. Hooks carry no token counts, so spend is recorded from headless runs (`models set build antigravity` → `agy -p --output-format json`), or reported with `feature.mjs usage`. Hook support is most reliable in the `agy` CLI.
+- **Gemini CLI, Copilot, anything else.** `--agents gemini` adds a `GEMINI.md` import; every agent can follow `AGENTS.md` and the playbooks. Spend from headless Gemini runs is recorded too.
+
+</details>
+
+### Mix models per station
+
+Plan with one model, build with another, review with a third vendor:
+
+```bash
+npx buildline models                                  # interactive picker
+npx buildline models set planning fable               # spec, design, plan
+npx buildline models set building claude-opus-5-5     # build
+npx buildline models set review codex                 # or cursor, antigravity, gemini:<model>
+npx buildline step review 004 --headless              # run a station on its model; spend is booked to 004
+```
+
+## Daily use
+
+| You want to… | Claude Code / Cursor / Antigravity | Codex | Terminal |
+|---|---|---|---|
+| see where things stand | `/buildline` | `$buildline` | `npx buildline status` |
+| start something | `/buildline-new <idea>` | `$buildline-new <idea>` | `npx buildline new "<title>" --type change` |
+| write the spec | `/buildline-spec 4` | `$buildline-spec 4` | edit in `npx buildline ui` |
+| design / plan | `/buildline-design 4`, `/buildline-plan 4` | `$buildline-design 4`, … | |
+| build, verify, review | `/buildline-build 4`, `/buildline-verify 4`, `/buildline-review 4` | `$buildline-build 4`, … | `npx buildline step build 4 --headless` |
+| run build → review unattended | `/buildline-autopilot 4` | `$buildline-autopilot 4` | `npx buildline run 4` (Claude Code `/goal`) |
+| ship | `/buildline-ship 4` | `$buildline-ship 4` | |
+| approve | the agent asks; say yes | same | `npx buildline approve 4 spec` or the dashboard |
+| re-size | | | `node .buildline/bin/feature.mjs type 4 feature --note "needs a new screen"` |
+| see spend | | | `node .buildline/bin/feature.mjs usage 4`, the Cost tab |
+
+Agents in every harness record state through one script, so the history is real and approvals can't be skipped:
+
+```bash
+node .buildline/bin/feature.mjs                 # usage
+node .buildline/bin/feature.mjs move 4 verify --note "5/5 tasks pass"
+node .buildline/bin/feature.mjs task 4 T2 pass --note "npm test: 41 passed"
+node .buildline/bin/feature.mjs block 4 "Which currency for refunds?"
+node .buildline/bin/feature.mjs approve 4 plan --by "Ana"      # only when Ana said yes
+node .buildline/bin/gates.mjs                   # all quality gates; exit 1 on failure
+```
+
+## Budgets and cost
+
+Each feature gets a budget by type, in USD. `init` writes these defaults to `.buildline/buildline.json`; change them freely:
 
 ```json
-"models": { "plan": "fable", "build": "claude-opus-5-5", "review": "codex", "default": "sonnet" }
+"budgets": { "fix": 5, "change": 15, "feature": 40 },
+"pricing": {
+  "gpt-5":  { "input": 1.25, "output": 10, "cacheRead": 0.125 },
+  "gemini": { "input": 1.25, "output": 10, "cacheRead": 0.31 }
+}
 ```
 
-Claude Code skills and subagents switch model per station. A station set to Codex or Gemini is handed off automatically, and `buildline step <station> <id>` opens it in the right tool. [More on models →](docs/models.md)
+- **Spend is booked as it happens** to the feature a session works on, split by station and model. Claude Code reports USD itself. For tools that report only tokens (Codex, Cursor, Antigravity, Gemini), `pricing` turns tokens into USD: USD per million tokens, matched on part of the model name, longest match wins. Tokens with no price are counted separately and flagged, so a missing price shows up instead of silently reading $0.
+- **At 80%** the card turns amber and the history notes it.
+- **At the cap** the feature is blocked:
+  - `move` refuses.
+  - The hooks in all four harnesses refuse file edits and new subagents; reads and the feature script still work, so the agent can explain and ask.
+  - The board shows *Approve more budget*.
+- **A person raises it:** `npx buildline approve 4 budget` (or the dashboard button) sets the cap to what's spent plus another budget for its type. Use `--usd 80` to set a specific cap.
+- **Report spend yourself** from any tool that isn't covered: `node .buildline/bin/feature.mjs usage 4 --model gpt-5 --input 120000 --output 8000 [--usd 0.23]`.
+- **No budgets:** remove `budgets` from `buildline.json`, or leave a type out.
 
-## Guardrails that hold
-
-Instructions in prose are advice. These are enforced:
-
-- **Acceptance lock.** A Claude Code hook blocks edits to a spec's `## Acceptance` while the feature is in build, verify or review. Agents can't move the goalposts.
-- **Builds stay inside the plan.** Each task lists the files it changes. While a feature is in build, the hook refuses edits anywhere else; an agent that needs another file adds it with a reason, and the reviewer reads every addition.
-- **Independent verification.** The verifier subagent starts in a clean context with only the spec, so the builder never grades its own work.
-- **Evidence before `passes`.** A task is done only after its verification step and the gates have been run and observed.
-- **Checked review.** The reviewer follows your `REVIEW.md`, a second agent confirms every finding from the code before it costs a round, old bugs are labelled pre-existing, and after three rounds a person decides how to go on. [Modelled on how Anthropic reviews agent-written code →](docs/concepts.md#review)
-- **Sensitive paths need a person.** List paths like `billing/` or CI workflows in `review.sensitive`. A feature that touches them can't ship until someone approves the exact commit, at any autonomy level.
-- **Humans merge.** Always, at every autonomy level.
-- **Your files stay yours.** Buildline adds marked blocks to files you own, tracks its own files by hash, keeps your edits on `update`, and `remove` restores your settings exactly.
-
-## Autonomy you can dial up
-
-| Level | Humans approve | Agents do alone |
-|---|---|---|
-| **1 · Assist** | every station | nothing without a yes |
-| **2 · Guided** *(default)* | spec, plan, merge | build, verify, review |
-| **3 · Autopilot** | spec, merge | plan → review unattended with `buildline run <id>` (Claude Code `/goal`) |
-| **4 · Dark factory** | merge | everything up to a ready PR |
-
-Start at 2. Raise it as your gates and acceptance scenarios earn trust. [More on autonomy →](docs/autonomy.md)
-
-## Watch the line
-
-`npx buildline watch` is the same picture for the terminal: every feature on its own track through the stations, updating live as agents and people move work along.
-
-<img alt="buildline watch: features on tracks through spec, design, plan, build, verify, review and ship, with an inspector and live event log" src="docs/assets/watch.png">
-
-- a **comet** on the track means a Claude Code session is working on it right now, with its latest step; **NEEDS YOU** and **BLOCKED** mean an agent is waiting on your answer, permission or reply; **BACKGROUND** means it's waiting on something else, such as CI or a background agent, and will carry on by itself
-- run several sessions at once, one per feature: each gets its own track
-- the model under each station is the one that runs it
-- `↑↓` to inspect tasks and history, `⏎` to open the station on its model, `a` to approve the selected feature and move it to the next station, `c` to swap the event log for the files changed since the last commit, `f` for the flow of work (where verify and review send work back, and why), `e` to hide that panel, `q` to quit
-- a **chime** when a feature starts waiting on you or ships, so you can look away; `m` mutes it, `npx buildline sound off` turns it off for good (the dashboard chimes too)
+Nothing extra lands in your repo: totals live in each `feature.json`, and the per-session bookkeeping sits in git-ignored `.buildline/sessions/`.
 
 ## The dashboard
 
-`npx buildline ui` opens a local board so people who don't live in a terminal can take part:
+`npx buildline ui` opens a local board for people who don't live in a terminal. It runs on `127.0.0.1` with no account, and only touches Buildline's markdown files.
 
-- see every feature by station
-- read and edit specs, approve stages, and move work along
-- copy the exact command to continue in Claude Code
+- **Board:** every feature by station, with spend and what it's waiting on; read and edit specs, approve, move work along, copy the next command.
+- **Flow:** where verify and review send work back, the root causes, and how long features wait on people.
+- **Cost:** total spent and budgeted, features over or near their cap, each feature's spend against its budget (with the increase since the last refresh), and spend by station, model and type.
+- **Context:** product, architecture and design notes, editable.
 
-It runs on `127.0.0.1`, needs no account, and only touches Buildline's markdown files.
+<img alt="The Cost tab: totals, spend per feature against its budget, and spend by station, model and type" src="docs/assets/cost-light.png">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/drawer-dark.png">
   <img alt="A feature open in the dashboard: approvals, next command and the spec" src="docs/assets/drawer-light.png">
 </picture>
 
+## Autonomy you can dial up
+
+| Level | People approve | Agents do alone |
+|---|---|---|
+| **1 · Assist** | every station | nothing without a yes |
+| **2 · Guided** *(default)* | spec, plan, merge | build, verify, review |
+| **3 · Autopilot** | spec, merge | plan → review unattended |
+| **4 · Dark factory** | merge | everything up to a ready PR |
+
+At every level, people approve sensitive paths, over-budget spend and the merge. Start at 2; raise it as your gates and acceptance scenarios earn trust. Set it with `"autonomy"` in `buildline.json`.
+
+## Concepts in one page
+
+| Term | Meaning |
+|---|---|
+| **Station** | One step of the line (spec, design, plan, build, verify, review, ship). Each has a markdown playbook in `.buildline/stations/` that every agent follows. |
+| **Type** | `fix`, `change`, `feature` or `epic`. Decides the stations a piece of work goes through. Re-size with `feature.mjs type`. |
+| **Gate** | A command that must pass (`gates` in `buildline.json`): your lint, typecheck, tests, build. |
+| **Acceptance scenario** | Given/When/Then in `spec.md`, owned by the spec owner and locked during build, verify and review. |
+| **Task** | A small, verifiable step in `feature.json`, with the files it may touch. It passes only with evidence. |
+| **Plan scope** | During build, an agent may edit only the files its tasks list, or add one with a reason. |
+| **Approval** | A person's yes, recorded with who and when: spec, design, plan, sensitive (tied to a commit), budget (with the new cap). |
+| **Sensitive paths** | `review.sensitive`: a person approves the exact commit before ship. |
+| **Full-route paths** | `routing.feature`: work touching them must be a `feature`. Defaults to the sensitive paths. |
+| **Budget** | USD a feature may spend, by type (`budgets`). Over it, the feature is blocked until approved. |
+| **Cause** | When verify or review sends work back, where the problem started (spec, design, plan, process, code). `insights` adds them up. |
+| **Drift** | Shipped specs and context files whose code changed since. `npx buildline drift`, `/buildline-drift`. |
+
 ## What gets installed
 
 <details>
-<summary>Everything is plain markdown, JSON and two zero-dependency scripts.</summary>
+<summary>Plain markdown, JSON and three zero-dependency scripts. Your files stay yours.</summary>
 
 ```text
-AGENTS.md                       + Buildline block: rules, pipeline, gates (read by every agent)
-CLAUDE.md                       + Buildline block: imports AGENTS.md, lists skills
-.claude/skills/buildline-*/     12 skills: /buildline, /buildline-new, /buildline-spec … /buildline-autopilot, /buildline-drift
-.claude/agents/buildline-*.md   9 subagents: spec-critic, zoom-out, try-run, verifier, reviewer, finding-checker, design-reviewer, drift-checker, mapper
-.claude/settings.json           + hooks (session briefing, acceptance lock) + gate permissions
-.cursor/rules/buildline.mdc     if you use Cursor
-GEMINI.md                       + import block, if you use Gemini CLI
-.github/workflows/buildline.yml optional: gates on every PR + Claude review against the spec
-REVIEW.md                       what review should care about in this repo     yours
+AGENTS.md                        + Buildline block: rules, pipeline, gates, budgets (read by every agent)
+CLAUDE.md                        + import block                                  claude
+.claude/skills/buildline-*/      12 skills: /buildline … /buildline-autopilot      claude
+.claude/agents/buildline-*.md    9 subagents: critic, zoom-out, try-run, verifier, reviewer, …
+.claude/settings.json            + hooks and gate permissions                    claude
+.agents/skills/buildline-*/      the same 12 stations as portable skills         cursor, codex, antigravity
+.cursor/rules/buildline.mdc      + .cursor/hooks.json                            cursor
+.codex/hooks.json                                                                codex
+.agents/hooks.json                                                               antigravity
+GEMINI.md                        + import block                                  gemini
+.github/workflows/buildline.yml  optional: gates on every PR + review against the spec
+REVIEW.md                        what review cares about in this repo           yours
 .buildline/
-  buildline.json                autonomy, gates, models, review, team, agents  yours
-  principles.md                 the non-negotiables every change is checked against   yours
-  context/                      product · architecture · design system        yours
-  stations/                     one playbook per station                       managed
-  features/                     your work
-  bin/gates.mjs, hook.mjs       quality gates and Claude Code hooks
+  buildline.json                 autonomy, gates, models, review, routing, budgets, pricing   yours
+  principles.md                  the non-negotiables                            yours
+  context/                       product · architecture · design system         yours
+  stations/                      one playbook per station                       managed
+  features/                      your work, one folder per change
+  sessions/                      live sessions and spend bookkeeping            git-ignored
+  bin/feature.mjs, gates.mjs, hook.mjs
 ```
 
-Works alongside an existing `CLAUDE.md`, `AGENTS.md`, Cursor rules, Spec Kit or BMAD setup, and replaces none of them.
+`npx buildline update` refreshes managed files and keeps the ones you edited. `npx buildline remove` takes Buildline out and keeps your features, context and config.
 </details>
 
 ## CLI
@@ -192,18 +308,18 @@ Works alongside an existing `CLAUDE.md`, `AGENTS.md`, Cursor rules, Spec Kit or 
 
 ```text
 npx buildline                        interactive menu (offers setup if there's no factory yet)
-npx buildline init [-y]              install  --agents --autonomy --models --ci --dry-run
-npx buildline status                 the board in your terminal  --json
-npx buildline new "<title>"          open a feature  --type fix|feature|epic
-npx buildline approve <id> <stage>   record an approval (spec | design | plan)
-npx buildline ui                     dashboard
+npx buildline init [-y]              install  --agents claude,cursor,codex,antigravity,gemini,copilot --autonomy --models --ci --dry-run
+npx buildline status                 the board in your terminal, with spend  --json
+npx buildline new "<title>"          open a feature  --type fix|change|feature|epic
+npx buildline approve <id> <stage>   record an approval (spec | design | plan | sensitive | budget)  --by --usd
+npx buildline move <id> <station>    move a feature (refuses skipped stations, missing approvals, over budget)  --note --cause --force
+npx buildline ui                     dashboard: board, flow, cost, context
 npx buildline watch                  live view of the line in the terminal
-npx buildline insights               where work comes back, why, and time waiting on people
+npx buildline insights               spend, where work comes back and why, time waiting on people  --json
 npx buildline drift                  shipped specs and context files whose code changed since
-npx buildline step <station> [id]    open a station on its model  --headless --model
+npx buildline step <station> [id]    open a station on its model; headless runs book their spend  --headless --model
 npx buildline models                 choose models  set <station|phase> <model> · check
 npx buildline run <id>               autopilot with Claude Code /goal  --headless
-npx buildline sound [on|off]         chime when a feature needs you or ships
 npx buildline gates                  run quality gates
 npx buildline doctor                 check the setup
 npx buildline update                 refresh managed files, keep your edits
@@ -213,34 +329,46 @@ npx buildline remove                 uninstall (keeps features and context)
 Full reference: [docs/cli.md](docs/cli.md)
 </details>
 
-## Docs
+## Troubleshooting
 
-Read them on the **[docs site](https://julianoczkowski.github.io/buildline/)**, or here on GitHub:
+| Symptom | Fix |
+|---|---|
+| `move` says *needs spec approval* | Autonomy ≤ 3 requires a person's yes: `npx buildline approve <id> spec`, or approve in the dashboard. |
+| `move` says *doesn't go through design* | The type skips that station. If it really needs it: `feature.mjs type <id> feature --note "<why>"`. |
+| `move` says *needs the full feature route* | The work touches `routing.feature` paths. Re-size to `feature`, or narrow `routing.feature` in `buildline.json`. |
+| A feature is *Over budget* | Look at the Cost tab, then `npx buildline approve <id> budget` (or `--usd <cap>`) if it's worth going on. |
+| Spend shows *unpriced tokens* | Add the model to `pricing` in `buildline.json` (USD per million tokens). |
+| No spend recorded in Codex | Codex needs 0.117+, a trusted project and approved hooks (`/hooks`). Or run stations headless: `npx buildline step build <id> --headless`. |
+| No spend recorded in Antigravity | Its hooks carry no tokens: route the station to `antigravity` and run it with `step --headless`, or report with `feature.mjs usage`. |
+| Hooks did nothing in Cursor | Check `.cursor/hooks.json` lists `node .buildline/bin/hook.mjs …` entries and that `node` is on Cursor's PATH. |
+| Anything else | `npx buildline doctor` checks Node, git, config, models, gates, hooks, managed files and features. |
+
+## Docs
 
 | | |
 |---|---|
-| [Getting started](docs/getting-started.md) | new and existing projects |
-| [Concepts](docs/concepts.md) | features, stations, gates, approvals, context |
+| [Getting started](docs/getting-started.md) | new and existing projects, upgrading |
+| [Concepts](docs/concepts.md) | features, stations, gates, approvals, context, review |
 | [Stations](docs/stations.md) | what each one does and produces |
-| [Models per station](docs/models.md) | Claude models, Codex and Gemini per station |
+| [Models per station](docs/models.md) | Claude models, Codex, Cursor, Antigravity and Gemini per station |
 | [Autonomy & /goal](docs/autonomy.md) | levels 1–4 and unattended runs |
 | [Customising](docs/customising.md) | what's yours, what's managed, how to extend |
 | [CLI reference](docs/cli.md) | every command and option |
 | [FAQ](docs/faq.md) | troubleshooting |
-| [Research notes](docs/research.md) | the thinking behind the design, with sources |
+| [Changelog](CHANGELOG.md) | what changed, release by release |
 
 ## Upgrading
 
 ```bash
-npx buildline@latest update     # in your project; add --dry-run to preview
+npx github:swamivenkat88/buildline update     # in your project; add --dry-run to preview
 ```
 
-It shows every change first, refreshes Buildline's playbooks, skills, hooks and blocks, **keeps files you've edited**, and never touches your config, context or features. Keep `@latest` so `npx` doesn't reuse an old cached copy. [More on upgrading →](docs/getting-started.md#upgrading) · [Changelog](CHANGELOG.md)
+It shows every change first, refreshes playbooks, skills and hooks, **keeps files you've edited**, and never touches your config, context or features. To get the new defaults (`budgets`, `routing`), add them to `buildline.json` yourself; `update` never rewrites it.
 
 ## Requirements
 
-Node.js 20.12 or newer. Claude Code is recommended: it adds skills, subagents, hooks and `/goal`. Every other agent works through `AGENTS.md` and the station playbooks.
+Node.js 20.12 or newer, and git. Use any of the agents above. Claude Code adds the most (subagents in clean contexts, `/goal`); the rest work through `AGENTS.md`, the playbooks, their own hooks and skills.
 
 ## License
 
-MIT © Julian Oczkowski
+MIT © Julian Oczkowski. Fork changes by its contributors under the same license.
