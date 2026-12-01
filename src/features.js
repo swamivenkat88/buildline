@@ -3,9 +3,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { render, templatesDir } from './render.js';
-import { moveBlocker, sensitiveBlocker, routeBlocker, budgetBlocker, budgetOf, clearAnswered, approval, reviewConfig, TYPES, SKIPS, firstStation, DROPPED, isResolved, epicSummary, epicNote, dropData, reopenData, CAUSES, isReturn, causeProblem, countCause } from '../templates/bin/feature.mjs';
+import { moveBlocker, sensitiveBlocker, routeBlocker, budgetBlocker, budgetOf, clearAnswered, approval, capsText, countMove, reviewConfig, TYPES, SKIPS, firstStation, DROPPED, isResolved, epicSummary, epicNote, dropData, reopenData, CAUSES, isReturn, causeProblem, countCause } from '../templates/bin/feature.mjs';
 
-export { moveBlocker, sensitiveBlocker, routeBlocker, budgetBlocker, budgetOf, reviewConfig, TYPES, SKIPS, DROPPED, isResolved, epicSummary, epicNote, CAUSES, isReturn, causeProblem };
+export { moveBlocker, sensitiveBlocker, routeBlocker, budgetBlocker, budgetOf, capsText, reviewConfig, TYPES, SKIPS, DROPPED, isResolved, epicSummary, epicNote, CAUSES, isReturn, causeProblem };
 
 export const STATIONS = ['new', 'spec', 'design', 'plan', 'build', 'verify', 'review', 'ship', 'done'];
 export const APPROVAL_STAGES = ['spec', 'design', 'plan', 'sensitive', 'budget'];
@@ -109,6 +109,7 @@ export function setStatus(feature, status, note, { cause = null } = {}) {
   if (!STATIONS.includes(status)) throw new Error(`Status must be one of: ${STATIONS.join(', ')}`);
   if (cause && !CAUSES[cause]) throw new Error(`Unknown cause "${cause}". Use one of: ${Object.keys(CAUSES).join(', ')}.`);
   const from = feature.status;
+  countMove(feature, from, status);
   feature.status = status;
   if (status === 'done') feature.metrics = { ...feature.metrics, shippedAt: now() };
   countCause(feature, cause);
@@ -137,7 +138,7 @@ export function approve(feature, stage, by, { usd = null } = {}) {
   const { path: _p, dir: _d, error: _e, ...data } = feature;
   feature.approvals = { ...feature.approvals, [stage]: approval(path.resolve(feature.path, '..', '..', '..'), stage, by || 'unknown', data, usd) };
   clearAnswered(feature, stage);
-  const cap = stage === 'budget' ? ` (cap $${feature.approvals.budget.usd.toFixed(2)})` : '';
+  const cap = stage === 'budget' ? ` (${capsText(feature.approvals.budget)})` : '';
   feature.history = [...(feature.history || []), { at: now(), station: stage, note: `${stage} approved by ${by || 'unknown'}${cap}` }];
   return saveFeature(feature);
 }

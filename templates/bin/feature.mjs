@@ -6,6 +6,8 @@
 // approval the autonomy level requires.
 //
 //   node .buildline/bin/feature.mjs new "<title>" [--type fix|change|feature|epic] [--parent <id>]
+//   node .buildline/bin/feature.mjs spawn <id> <agent-name>   (before starting a subagent in a harness without hooks:
+//                                   refuses when limits.subagents says no, else counts it)
 //   node .buildline/bin/feature.mjs type <id> <fix|change|feature|epic> [--note "why"]
 //                                   (re-size it; going up sends it back to the first station it skipped)
 //   node .buildline/bin/feature.mjs show <id>
@@ -22,7 +24,8 @@
 //   node .buildline/bin/feature.mjs approve <id> <spec|design|plan|sensitive|budget> --by "<name>" [--usd <new cap>]
 //                                   (only when that person said yes)
 //   node .buildline/bin/feature.mjs usage <id> [--model <m> --input N --output N --cache-read N --cache-write N --usd X]
-//                                   (report what a session spent; with no numbers, print the feature's spend and budget)
+//                                   (report what a session spent; with no numbers, print the feature's spend, budget,
+//                                   station caps and returns against limits.returns)
 //   node .buildline/bin/feature.mjs drop <id> "<why>" [--by "<name>"] [--branch <name>]         (only when a person said so)
 //   node .buildline/bin/feature.mjs reopen <id> <station> [--note "…"]
 import fs from 'node:fs';
@@ -283,41 +286,237 @@ export function routeBlocker(root, data, to, config) {
     `Re-size it: node .buildline/bin/feature.mjs type ${data.id} feature --note "<why>". It goes back to the first station it skipped.`;
 }
 
-// ---- budgets -----------------------------------------------------------------------
-// `budgets` in buildline.json caps what a feature may spend, in USD, by type
-// ({ "fix": 3, "change": 10, "feature": 30 }). At 80% the views warn; at the cap the
-// feature is blocked until a person approves more (`approve <id> budget`).
+// ---- budgets and limits ------------------------------------------------------------
+// Every cap a feature runs under, in buildline.json:
+//   budgets.<type>             USD a feature may spend           { "fix": 5, "change": 15, "feature": 40 }
+//   limits.budgets.<station>   USD a feature may spend at a station                 { "build": 20 }
+//   limits.moves.<type>        station moves a feature may make   { "fix": 12, "feature": 20 }
+//   limits.returns.<station>   times a station may send work back { "verify": 3, "review": 3, "ship": 3 }
+//   limits.backTo.<station>    times work may be sent back to it  { "design": 3, "build": 5 }
+//   limits.subagents           subagents per feature: total, perStation, agents.<name>, and
+//                              reserve (with that few moves left, only required checks may run)
+//   limits.types.<type>        any of the above for one type      { "fix": { "backTo": { "build": 2 } } }
+//   limits.risky               any of the above when the plan touches sensitive paths
+// BUILDLINE_LIMITS=/path/to.json merges a shared file (an org's ceilings) over budgets and limits.
+// At 80% of a USD cap the views warn. At any cap the feature is blocked until a person approves
+// more (`approve <id> budget`), which raises each cap that was hit. A subagent cap denies the next
+// subagent instead. Without a `limits` block only `review.maxRounds` (review returns, default 3) applies.
 
 export const BUDGET_WARN = 0.8;
+export const DEFAULT_LIMITS = {
+  moves: { fix: 12, change: 16, feature: 20 },
+  returns: { verify: 3, review: 3, ship: 3 },
+  backTo: { design: 3, build: 5 },
+  budgets: {},
+  subagents: {
+    total: 40,
+    perStation: 6,
+    reserve: 3,
+    agents: { 'buildline-spec-critic': 2, 'buildline-zoom-out': 2, 'buildline-try-run': 2, 'buildline-verifier': 2, 'buildline-reviewer': 2 },
+  },
+  types: { fix: { backTo: { build: 2 } } },
+  risky: { backTo: { design: 4 } },
+};
+// The checks a station can't do without, so `reserve` never stops them.
+const REQUIRED_AGENTS = ['buildline-verifier', 'buildline-reviewer', 'buildline-finding-checker'];
 
-/** { cap, spent, ratio, warn, over, unpriced } for a feature. cap is null when no budget applies. */
+const positive = (v) => (v != null && v !== '' && v !== true && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const merge = (a, b) => {
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b || {})) out[k] = isObj(v) && isObj(out[k]) ? merge(out[k], v) : v;
+  return out;
+};
+const at = (obj, keys) => keys.reduce((o, k) => (o == null ? o : o[k]), obj);
+
+let sharedCache = null;
+/** buildline.json with BUILDLINE_LIMITS (a shared JSON file) merged over its budgets and limits. Never written back. */
+export function effectiveConfig(config) {
+  const file = process.env.BUILDLINE_LIMITS;
+  if (!file) return config || {};
+  try {
+    if (sharedCache?.file !== file) sharedCache = { file, data: JSON.parse(fs.readFileSync(file, 'utf8')) };
+    const shared = sharedCache.data;
+    const out = { ...config };
+    if (isObj(shared.budgets)) out.budgets = merge(config?.budgets || {}, shared.budgets);
+    if (isObj(shared.limits)) out.limits = merge(config?.limits || {}, shared.limits);
+    return out;
+  } catch {
+    return config || {};
+  }
+}
+
+/** The limits one feature runs under: the base, then its type's, then `risky` when its plan touches sensitive paths. */
+export function limitsFor(data, config) {
+  config = effectiveConfig(config);
+  const l = config?.limits;
+  const maxRounds = positive(reviewConfig(config).maxRounds);
+  if (!isObj(l)) return maxRounds ? { returns: { review: maxRounds } } : {};
+  const { types, risky, ...base } = l;
+  let out = merge(base, isObj(types) ? types[data?.type] || {} : {});
+  const plan = planScope(data || {}).filter((p) => !/[*?]/.test(p));
+  if (isObj(risky) && plan.length && matchSensitive(plan, reviewConfig(config).sensitive).length) out = merge(out, risky);
+  if (out.returns?.review == null && maxRounds) out = merge(out, { returns: { review: maxRounds } });
+  return out;
+}
+
+/** The USD cap for one station, raised by a budget approval, or null. */
+export function stationCap(data, config, station) {
+  return positive(data?.approvals?.budget?.stations?.[station]) ?? positive(limitsFor(data, config).budgets?.[station]);
+}
+
+/**
+ * Every count cap and where the feature stands: [{ key, label, used, cap, base, hit }].
+ * `key` is the approval path (moves, returns.review, subagents.agents.buildline-verifier, …),
+ * `base` the configured cap an approval adds on top of what's used.
+ */
+export function countsOf(data, config) {
+  const lim = limitsFor(data, config);
+  const m = data?.metrics || {};
+  const raised = data?.approvals?.budget || {};
+  const rows = [];
+  const add = (key, label, used, base) => {
+    const cap = positive(at(raised, key.split('.'))) ?? positive(base);
+    if (cap != null) rows.push({ key, label, used, cap, base: positive(base) || cap, hit: used >= cap });
+  };
+  add('moves', 'station moves', m.moves || 0, lim.moves?.[data?.type]);
+  for (const [s, cap] of Object.entries(lim.returns || {})) add(`returns.${s}`, `${s} sent work back`, m.returns?.[s] || 0, cap);
+  for (const [s, cap] of Object.entries(lim.backTo || {})) add(`backTo.${s}`, `work sent back to ${s}`, m.backTo?.[s] || 0, cap);
+  const sub = m.subagents || {};
+  const s = lim.subagents || {};
+  add('subagents.total', 'subagents', sub.total || 0, s.total);
+  if (data?.status) add(`subagents.perStation.${data.status}`, `subagents at ${data.status}`, sub.byStation?.[data.status] || 0, s.perStation);
+  for (const [a, cap] of Object.entries(s.agents || {})) add(`subagents.agents.${a}`, `${a} runs`, sub.byAgent?.[a] || 0, cap);
+  return rows;
+}
+
+/** Count caps that stop the feature (moves, returns, back-to). Subagent caps only deny the next subagent. */
+const stopping = (rows) => rows.filter((r) => r.hit && !r.key.startsWith('subagents.'));
+
+/**
+ * Budget state for a feature: { cap, spent, ratio, warn, over, featureOver, station, counts,
+ * limited, stopped, unpriced }. cap is the feature's USD cap (null when none applies); station
+ * is the USD cap at its current station; counts are the count caps (countsOf). `over` says a USD
+ * cap is hit, `limited` a count cap, `stopped` either: the feature can't go on without a person.
+ */
 export function budgetOf(data, config) {
-  const base = Number(config?.budgets?.[data?.type]);
-  const raised = Number(data?.approvals?.budget?.usd);
-  const cap = Number.isFinite(raised) ? raised : Number.isFinite(base) && base > 0 ? base : null;
+  config = effectiveConfig(config);
+  const cap = positive(data?.approvals?.budget?.usd) ?? positive(config?.budgets?.[data?.type]);
   const spent = Number(data?.usage?.usd) || 0;
   const ratio = cap ? spent / cap : 0;
-  return { cap, spent, ratio, warn: cap != null && ratio >= BUDGET_WARN, over: cap != null && spent >= cap, unpriced: data?.usage?.unpriced || 0 };
+  const name = data?.status;
+  const sCap = stationCap(data, config, name);
+  const sSpent = Number(data?.usage?.byStation?.[name]?.usd) || 0;
+  const station = sCap == null ? null : { name, cap: sCap, spent: sSpent, ratio: sSpent / sCap, warn: sSpent / sCap >= BUDGET_WARN, over: sSpent >= sCap };
+  const featureOver = cap != null && spent >= cap;
+  const over = featureOver || Boolean(station?.over);
+  const counts = countsOf(data, config);
+  const limited = stopping(counts).length > 0;
+  return {
+    cap, spent, ratio, featureOver, station, counts, over, limited,
+    stopped: over || limited,
+    warn: (cap != null && ratio >= BUDGET_WARN) || Boolean(station?.warn),
+    unpriced: data?.usage?.unpriced || 0,
+  };
 }
 
 const usd = (n) => `$${(Number(n) || 0).toFixed(2)}`;
 
-/** Why `data` can't move on because it spent its budget, or null. Moving to done is always fine. */
+/** What stopped a feature, in a line: its USD cap, its station's, and any count cap it reached. */
+export function overText(data, b) {
+  const parts = [];
+  if (b.featureOver) parts.push(`${data.id} has spent ${usd(b.spent)} of its ${usd(b.cap)} budget`);
+  if (b.station?.over) parts.push(`${parts.length ? 'and' : `${data.id} has spent`} ${usd(b.station.spent)} at ${b.station.name}, over that station's ${usd(b.station.cap)} cap (limits.budgets.${b.station.name})`);
+  for (const r of stopping(b.counts || [])) parts.push(`${parts.length ? 'and' : `${data.id}:`} ${r.label} ${r.used} of ${r.cap} (limits.${r.key.replace(/^moves$/, `moves.${data.type}`)})`);
+  return parts.join(' ');
+}
+
+/** Why `data` can't move on because a budget or limit is reached, or null. Moving to done is always fine. */
 export function budgetBlocker(data, config, to = null) {
   const b = budgetOf(data, config);
-  if (!b.over || to === 'done') return null;
-  return `${data.id} has spent ${usd(b.spent)} of its ${usd(b.cap)} budget. Ask the person: "Approve more budget for ${data.id}?". ` +
+  if (!b.stopped || to === 'done') return null;
+  return `${overText(data, b)}. Ask the person: "Approve more budget for ${data.id}?". ` +
     `If they say yes in this conversation, record it with node .buildline/bin/feature.mjs approve ${data.id} budget --by "<their name>" [--usd <new cap>]. ` +
     'They can also approve in npx buildline ui. Stop work on it until then.';
 }
 
-/** The cap an approval raises the budget to: what the person said, or another type budget on top of what's spent. */
-function raisedCap(data, config, asked) {
+/** Why the next subagent (`agent`) may not start on this feature, or null. */
+export function spawnBlocker(data, config, agent) {
+  if (!data || isResolved(data)) return null;
+  const stop = budgetBlocker(data, config);
+  if (stop) return stop;
+  const name = String(agent || 'subagent');
+  const counts = countsOf(data, config);
+  const hit = counts.find((r) => r.hit && (r.key === 'subagents.total' || r.key === `subagents.perStation.${data.status}` || r.key === `subagents.agents.${name}`));
+  const ask = `Ask the person whether to run more; on a yes, record it with node .buildline/bin/feature.mjs approve ${data.id} budget --by "<their name>".`;
+  if (hit) return `${data.id}: ${hit.label} ${hit.used} of ${hit.cap} (limits.${hit.key}), so ${name} doesn't start. ${ask}`;
+  const reserve = positive(limitsFor(data, config).subagents?.reserve);
+  const moves = counts.find((r) => r.key === 'moves');
+  if (reserve && moves && moves.cap - moves.used <= reserve && !REQUIRED_AGENTS.includes(name)) {
+    return `${data.id} has ${moves.cap - moves.used} station moves left (limits.subagents.reserve: ${reserve}), so only the required checks (${REQUIRED_AGENTS.join(', ')}) may start; ${name} doesn't. ${ask}`;
+  }
+  return null;
+}
+
+const cents = (n) => Number(n.toFixed(2));
+
+/**
+ * The caps a budget approval sets, on top of earlier ones: { usd, stations, moves, returns,
+ * backTo, subagents }. Each cap that is hit gets its configured amount again on top of what's
+ * used. The feature's USD cap is raised when it is hit, or when nothing is (approving ahead).
+ * `--usd` sets the USD cap that was hit (the feature's when both are).
+ */
+function raisedCaps(data, config, asked) {
   const n = Number(asked);
   if (asked != null && asked !== true && !(n > 0)) throw new Error('--usd must be a positive number (the new cap in USD).');
+  config = effectiveConfig(config);
   const b = budgetOf(data, config);
-  if (n > 0) return n;
-  return Number((b.spent + (Number(config?.budgets?.[data.type]) || b.cap || 0)).toFixed(2));
+  const out = structuredClone(data?.approvals?.budget || {});
+  delete out.by;
+  delete out.at;
+  const st = b.station;
+  if (st?.over) (out.stations ??= {})[st.name] = n > 0 && !b.featureOver ? n : cents(st.spent + (positive(limitsFor(data, config).budgets?.[st.name]) || st.cap));
+  const counted = b.counts.filter((r) => r.hit);
+  for (const r of counted) {
+    const keys = r.key.split('.');
+    let o = out;
+    for (const k of keys.slice(0, -1)) o = o[k] = isObj(o[k]) ? o[k] : {};
+    o[keys.at(-1)] = r.used + r.base;
+  }
+  if (b.featureOver || (!st?.over && !counted.length)) out.usd = n > 0 ? n : cents(b.spent + (positive(config?.budgets?.[data.type]) || b.cap || 0));
+  return out;
+}
+
+/** Count a station change on feature data (mutates): moves, returns from `from`, work sent back to `to`. */
+export function countMove(data, from, to) {
+  const i = STATIONS.indexOf(from);
+  const j = STATIONS.indexOf(to);
+  if (i < 0 || j < 0 || from === to) return false;
+  const m = (data.metrics = { ...data.metrics });
+  m.moves = (m.moves || 0) + 1;
+  const back = j < i && to !== 'new';
+  if (back) {
+    m.returns = { ...m.returns, [from]: (m.returns?.[from] || 0) + 1 };
+    m.backTo = { ...m.backTo, [to]: (m.backTo?.[to] || 0) + 1 };
+  }
+  return back;
+}
+
+/** Record that a subagent started on a feature (by agent name and station). Returns the data. */
+export function recordSpawn(root, ref, agent) {
+  const f = load(root, ref);
+  const name = String(agent || 'subagent');
+  const sub = (f.data.metrics = { ...f.data.metrics }).subagents = { total: 0, byStation: {}, byAgent: {}, ...f.data.metrics?.subagents };
+  sub.total += 1;
+  sub.byStation = { ...sub.byStation, [f.data.status]: (sub.byStation?.[f.data.status] || 0) + 1 };
+  sub.byAgent = { ...sub.byAgent, [name]: (sub.byAgent?.[name] || 0) + 1 };
+  save(f);
+  return f.data;
+}
+
+/** How many returns `station` may make before a person decides, or null for no limit. */
+export function returnLimit(config, station, data = null) {
+  return positive(limitsFor(data, config).returns?.[station]);
 }
 
 // ---- usage -------------------------------------------------------------------------
@@ -374,14 +573,21 @@ export function recordUsage(root, ref, row) {
   let crossed = null;
   if (after.over && !before.over) {
     crossed = 'over';
-    if (!f.data.blocked && !isResolved(f.data)) Object.assign(f.data, { blocked: `Over budget: spent ${usd(after.spent)} of ${usd(after.cap)}. Approve more?`, awaiting: 'budget' });
-    record(f.data, f.data.status, `Budget: spent ${usd(after.spent)} of ${usd(after.cap)}`);
+    blockOverBudget(f.data, after);
   } else if (after.warn && !before.warn) {
     crossed = 'warn';
-    record(f.data, f.data.status, `Budget: ${Math.round(after.ratio * 100)}% used (${usd(after.spent)} of ${usd(after.cap)})`);
+    const at = after.station?.warn && !before.station?.warn ? after.station : null;
+    record(f.data, f.data.status, at ? `Budget: ${Math.round(at.ratio * 100)}% of the ${at.name} cap used (${usd(at.spent)} of ${usd(at.cap)})` : `Budget: ${Math.round(after.ratio * 100)}% used (${usd(after.spent)} of ${usd(after.cap)})`);
   }
   save(f);
   return { data: f.data, budget: after, crossed };
+}
+
+/** Mark feature data blocked because a budget cap is hit (mutates). */
+function blockOverBudget(data, b) {
+  const text = overText(data, b);
+  if (!data.blocked && !isResolved(data)) Object.assign(data, { blocked: `Over budget: ${text.replace(/^\d+:? (has )?/, '')}. Approve more?`, awaiting: 'budget' });
+  record(data, data.status, `Budget: ${text}`);
 }
 
 /** Change a feature's type. Going up to a type that doesn't skip a station it skipped sends it back there. */
@@ -446,9 +652,9 @@ export function save({ dir, data }) {
 
 const configOf = (root) => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(root, '.buildline', 'buildline.json'), 'utf8'));
+    return effectiveConfig(JSON.parse(fs.readFileSync(path.join(root, '.buildline', 'buildline.json'), 'utf8')));
   } catch {
-    return {};
+    return effectiveConfig({});
   }
 };
 const autonomyOf = (root) => configOf(root).autonomy ?? 2;
@@ -488,6 +694,7 @@ export function move(root, ref, to, { note, force = false, cause = null } = {}) 
   if (['verify', 'review'].includes(from) && to === 'build') f.data.metrics = { ...f.data.metrics, reworks: (f.data.metrics?.reworks || 0) + 1 };
   if (from === 'review' && to === 'build') f.data.metrics = { ...f.data.metrics, reviewRounds: (f.data.metrics?.reviewRounds || 0) + 1 };
   if (to === 'done') f.data.metrics = { ...f.data.metrics, shippedAt: now() };
+  countMove(f.data, from, to);
   const why = cause && cause !== true ? cause : null;
   countCause(f.data, why);
   f.data.status = to;
@@ -495,12 +702,19 @@ export function move(root, ref, to, { note, force = false, cause = null } = {}) 
   f.data.awaiting = null;
   const closing = f.data.type === 'epic' && to === 'done' ? `Closed: ${epicNote(epicSummary(f.data, loadAll(root)))}` : null;
   record(f.data, to, [note || `Moved from ${from} to ${to}`, why && `Cause: ${why}`, closing].filter(Boolean).join('. '), { from, ...(why ? { cause: why } : {}) });
-  const rounds = f.data.metrics?.reviewRounds || 0;
-  const { maxRounds } = reviewConfig(config);
-  if (from === 'review' && to === 'build' && maxRounds && rounds >= maxRounds) {
-    f.data.blocked = `Review has sent this back ${rounds} times. Keep fixing, or step back and rethink the approach?`;
-    record(f.data, to, `Blocked: ${f.data.blocked}`);
+  // A count cap this move reached (moves, returns from `from`, work sent back to `to`) hands the feature to a person.
+  const reached = stopping(countsOf(f.data, config)).filter((r) => r.key === 'moves' || r.key === `returns.${from}` || r.key === `backTo.${to}`);
+  if (reached.length) {
+    const r = reached.find((x) => x.key === `returns.${from}`) || reached[0];
+    const why = r.key === `returns.${from}`
+      ? `${from[0].toUpperCase() + from.slice(1)} has sent this back ${r.used} times (limits.returns.${from}: ${r.cap}). Keep fixing, or step back and rethink the approach?`
+      : `${r.label}: ${r.used} of ${r.cap} (limits.${r.key === 'moves' ? `moves.${f.data.type}` : r.key}). Keep going, or step back and rethink the approach?`;
+    Object.assign(f.data, { blocked: why, awaiting: 'budget' });
+    record(f.data, to, `Blocked: ${why}`);
   }
+  // Arriving at a station whose cap is already spent (work sent back to build, say) blocks at once.
+  const arrived = budgetOf(f.data, config);
+  if (arrived.station?.over && !f.data.blocked) blockOverBudget(f.data, arrived);
   save(f);
   return f.data;
 }
@@ -510,8 +724,19 @@ export function move(root, ref, to, { note, force = false, cause = null } = {}) 
  * budget approval carries the new cap (`usd`, or another type budget on top of what's spent).
  */
 export function approval(root, stage, by, data = null, usdCap = null) {
-  if (stage === 'budget') return { by, at: now(), usd: raisedCap(data, configOf(root), usdCap) };
+  if (stage === 'budget') return { by, at: now(), ...raisedCaps(data, configOf(root), usdCap) };
   return { by, at: now(), ...(stage === 'sensitive' ? { commit: headCommit(root) } : {}) };
+}
+
+/** "cap $82.00, build $40.00, moves 30, returns.review 6" for a budget approval. */
+export function capsText(a) {
+  const flat = [];
+  const walk = (o, pre) => Object.entries(o || {}).forEach(([k, v]) => (isObj(v) ? walk(v, `${pre}${k}.`) : flat.push([`${pre}${k}`, v])));
+  walk(a, '');
+  return flat
+    .filter(([k]) => !['by', 'at'].includes(k))
+    .map(([k, v]) => (k === 'usd' ? `cap ${usd(v)}` : k.startsWith('stations.') ? `${k.slice(9)} ${usd(v)}` : `${k} ${v}`))
+    .join(', ');
 }
 
 /** Clear the block an approval answers (sensitive paths, budget). */
@@ -525,7 +750,7 @@ export function approve(root, ref, stage, by, { usd: usdCap = null } = {}) {
   const f = load(root, ref);
   f.data.approvals = { ...f.data.approvals, [stage]: approval(root, stage, by, f.data, usdCap) };
   clearAnswered(f.data, stage);
-  record(f.data, stage, `${stage} approved by ${by}${stage === 'budget' ? ` (cap ${usd(f.data.approvals.budget.usd)})` : ''}`);
+  record(f.data, stage, `${stage} approved by ${by}${stage === 'budget' ? ` (${capsText(f.data.approvals.budget)})` : ''}`);
   save(f);
   return f.data;
 }
@@ -670,6 +895,13 @@ function main(argv) {
       return console.log('✔ ' + summary(move(root, ref, rest[0], { note: opts.note, force: !!opts.force, cause: opts.cause ?? null })));
     case 'approve':
       return console.log('✔ ' + summary(approve(root, ref, rest[0], opts.by, { usd: opts.usd ?? null })));
+    case 'spawn': {
+      const d = load(root, ref).data;
+      const why = spawnBlocker(d, configOf(root), rest[0]);
+      if (why) throw new Error(why);
+      recordSpawn(root, ref, rest[0]);
+      return console.log(`✔ ${rest[0] || 'subagent'} counted on ${d.id}`);
+    }
     case 'type':
       return console.log('✔ ' + summary(retype(root, ref, rest[0], { note: opts.note })) + ` · type ${load(root, ref).data.type}`);
     case 'usage': {
@@ -687,9 +919,16 @@ function main(argv) {
       const b = budgetOf(d, config);
       const u = d.usage || {};
       console.log(`${d.id} ${d.title} · ${d.type} · spent ${usd(b.spent)}${b.cap != null ? ` of ${usd(b.cap)} (${Math.round(b.ratio * 100)}%)` : ' (no budget)'}${b.unpriced ? ` · ${b.unpriced} tokens unpriced` : ''}`);
-      for (const [label, bucket] of [['station', u.byStation], ['model', u.byModel]]) {
-        for (const [k, v] of Object.entries(bucket || {})) console.log(`  ${label.padEnd(8)}${k.padEnd(24)}${usd(v.usd).padStart(10)}  ${v.tokens} tokens`);
+      const stations = [...new Set([...Object.keys(u.byStation || {}), ...Object.keys(config.limits?.budgets || {})])].filter((s) => STATIONS.includes(s));
+      for (const s of stations) {
+        const v = u.byStation?.[s] || { usd: 0, tokens: 0 };
+        const cap = stationCap(d, config, s);
+        console.log(`  station ${s.padEnd(24)}${usd(v.usd).padStart(10)}${cap != null ? ` of ${usd(cap)}` : ''}  ${v.tokens} tokens`);
       }
+      for (const [k, v] of Object.entries(u.byModel || {})) console.log(`  model   ${k.padEnd(24)}${usd(v.usd).padStart(10)}  ${v.tokens} tokens`);
+      const sent = Object.entries(d.metrics?.returns || {});
+      for (const r of budgetOf(d, config).counts.filter((x) => !x.key.startsWith('returns.'))) console.log(`  limit   ${r.label.padEnd(36)}${String(r.used).padStart(4)} of ${r.cap}${r.hit ? '  ← reached' : ''}`);
+      if (sent.length) console.log(`  returns ${sent.map(([s, n]) => `${s} ${n}${returnLimit(config, s, d) ? ` of ${returnLimit(config, s, d)}` : ''}`).join(' · ')}`);
       return;
     }
     case 'task': {

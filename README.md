@@ -224,6 +224,38 @@ Each feature gets a budget by type, in USD. `init` writes these defaults to `.bu
 - **Report spend yourself** from any tool that isn't covered: `node .buildline/bin/feature.mjs usage 4 --model gpt-5 --input 120000 --output 8000 [--usd 0.23]`.
 - **No budgets:** remove `budgets` from `buildline.json`, or leave a type out.
 
+### Per-station limits
+
+`limits` in `buildline.json` caps how a feature runs, not just what it spends. `init` writes these defaults; remove a key to drop that cap:
+
+```json
+"limits": {
+  "moves":   { "fix": 12, "change": 16, "feature": 20 },
+  "returns": { "verify": 3, "review": 3, "ship": 3 },
+  "backTo":  { "design": 3, "build": 5 },
+  "budgets": { "build": 20 },
+  "subagents": { "total": 40, "perStation": 6, "reserve": 3,
+                 "agents": { "buildline-verifier": 2, "buildline-reviewer": 2 } },
+  "types": { "fix": { "backTo": { "build": 2 } } },
+  "risky": { "backTo": { "design": 4 } }
+}
+```
+
+| Key | Caps |
+|---|---|
+| `moves.<type>` | station moves a feature may make |
+| `returns.<station>` | times that station may send work back (replaces `review.maxRounds`) |
+| `backTo.<station>` | times work may be sent back to that station |
+| `budgets.<station>` | USD a feature may spend at that station (warns at 80%) |
+| `subagents` | subagents per feature: `total`, `perStation`, per agent name; with `reserve` moves or fewer left, only the verifier, reviewer and finding checker may start |
+| `types.<type>` | any of the above for one type |
+| `risky` | any of the above when the plan touches `review.sensitive` paths |
+
+- **A move, return or USD cap** blocks the feature the same way a budget does: `move` refuses, the hooks refuse edits and subagents, and `approve <id> budget` raises each cap that was hit by its configured amount again (`--usd` sets the USD cap that was hit).
+- **A subagent cap** refuses only the next subagent. Claude Code's hook counts each `Agent` call. Elsewhere, agents run `node .buildline/bin/feature.mjs spawn <id> <agent-name>` before starting one; it refuses or counts it.
+- **Shared ceilings:** `BUILDLINE_LIMITS=/path/to/limits.json` merges a file with `budgets` and `limits` over the repo's, for an org-wide cap. It is never written into `buildline.json`.
+- Without a `limits` block (installs from before this), only `review.maxRounds` applies, as before.
+
 Nothing extra lands in your repo: totals live in each `feature.json`, and the per-session bookkeeping sits in git-ignored `.buildline/sessions/`.
 
 ## The dashboard

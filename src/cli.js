@@ -8,7 +8,7 @@ import { AGENTS, AUTONOMY, VERSION, makeConfig, plan, apply, removePlan, applyRe
 import { loadManifest } from './files.js';
 import { PHASES, MODEL_STATIONS, CLIS, binOf, modelFor, parseModel, parseModelList, describeModel, discoverModelOptions, checkModel, stationPrompt, launchArgs, usageFromOutput, externalClis } from './models.js';
 import { recordUsage } from '../templates/bin/feature.mjs';
-import { listFeatures, findFeature, createFeature, approve, setStatus, nextAction, moveBlocker, sensitiveBlocker, dropFeature, reopenFeature, outcomes, epicSummary, epicNote, isResolved, readSessions, liveState, causeProblem, budgetBlocker, routeBlocker, budgetOf, DROPPED, STATIONS, TYPES } from './features.js';
+import { listFeatures, findFeature, createFeature, approve, setStatus, nextAction, moveBlocker, sensitiveBlocker, dropFeature, reopenFeature, outcomes, epicSummary, epicNote, isResolved, readSessions, liveState, causeProblem, budgetBlocker, routeBlocker, budgetOf, capsText, DROPPED, STATIONS, TYPES } from './features.js';
 import { flow, causes, spend as spendOf, waits, waitingOnPeople, span, REMEDY } from './insights.js';
 import { chime } from './sound.js';
 import { drift as findDrift } from './drift.js';
@@ -244,7 +244,7 @@ function spend(f, config) {
   const b = budgetOf(f, config);
   if (!b.spent && b.cap == null) return '';
   const text = `$${b.spent.toFixed(2)}${b.cap != null ? ` / $${b.cap.toFixed(2)}` : ''}`;
-  return pc.dim('  · ') + (b.over ? pc.red(text) : b.warn ? pc.yellow(text) : pc.dim(text));
+  return pc.dim('  · ') + (b.stopped ? pc.red(text) : b.warn ? pc.yellow(text) : pc.dim(text));
 }
 
 export function status(root, opts = {}) {
@@ -425,7 +425,7 @@ export function approveFeature(root, ref, stage, opts) {
   if (!f) throw new Error(`No feature matching "${ref}".`);
   const by = opts.by || process.env.GIT_AUTHOR_NAME || spawnSync('git', ['config', 'user.name'], { cwd: root, encoding: 'utf8' }).stdout?.trim() || process.env.USER;
   approve(f, stage, by, { usd: opts.usd ?? null });
-  const cap = stage === 'budget' ? pc.dim(` · budget now $${f.approvals.budget.usd.toFixed(2)}`) : '';
+  const cap = stage === 'budget' ? pc.dim(` · caps now ${capsText(f.approvals.budget)}`) : '';
   console.log(`${pc.green('✔')} ${f.id} ${stage} approved by ${by}${cap}`);
 }
 

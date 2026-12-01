@@ -5,7 +5,7 @@ import path from 'node:path';
 import { render, templatesDir } from './render.js';
 import { loadManifest, saveManifest, planWrite, applyPlan, planRemove, hash } from './files.js';
 import { modelFor, STATION_SUBAGENTS, CLIS } from './models.js';
-import { DEFAULT_SENSITIVE, DEFAULT_MAX_ROUNDS } from '../templates/bin/feature.mjs';
+import { DEFAULT_SENSITIVE, DEFAULT_LIMITS } from '../templates/bin/feature.mjs';
 
 export const VERSION = JSON.parse(fs.readFileSync(path.join(templatesDir, '..', 'package.json'), 'utf8')).version;
 
@@ -70,9 +70,11 @@ export function makeConfig(stack, answers) {
     commands: { dev: stack.commands?.dev || null },
     gates: answers.gates || defaultGates(stack),
     models: answers.models || {},
-    review: { maxRounds: DEFAULT_MAX_ROUNDS, sensitive: DEFAULT_SENSITIVE },
+    review: { sensitive: DEFAULT_SENSITIVE },
     // USD a feature may spend before a person approves more. Edit freely; remove to turn budgets off.
     budgets: answers.budgets || DEFAULT_BUDGETS,
+    // Per-station caps: moves, returns, work sent back, subagents, USD per station. See .buildline/bin/feature.mjs.
+    limits: answers.limits || structuredClone(DEFAULT_LIMITS),
   };
 }
 

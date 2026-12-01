@@ -880,7 +880,7 @@ test('budgets: usage from any harness, a warning at 80%, a block at the cap unti
   assert.match(over.stdout, /approve 001 budget/);
   d = featureJson(root, '001');
   assert.equal(d.awaiting, 'budget');
-  assert.match(d.blocked, /Over budget: spent \$10\.50 of \$10\.00/);
+  assert.match(d.blocked, /Over budget: spent \$10\.50 of its \$10\.00 budget/);
   assert.equal(nextAction({ ...d, path: '' }, 4).cmd, 'buildline approve 001 budget');
   const refused = script(root, 'move', '1', 'plan');
   assert.equal(refused.status, 1);
@@ -931,6 +931,119 @@ test('hooks: Claude Code spend is booked per turn from the transcript, and edits
   fs.appendFileSync(transcript, JSON.stringify({ type: 'cost-state', startTime: 2, modelUsage: { 'claude-opus-5-5': { inputTokens: 50, outputTokens: 1, costUSD: 0.1 } } }) + '\n');
   hook(root, 'session-end', { session_id: 's1', transcript_path: transcript });
   assert.equal(featureJson(root, '001').usage.usd, 1.3);
+});
+
+test('limits: a station USD cap blocks at that station, and an approval raises only that cap', () => {
+  const root = tmp();
+  install(root, { autonomy: 4 });
+  setConfig(root, { budgets: { feature: 100 }, limits: { budgets: { build: 2 } } });
+  script(root, 'new', 'Saved carts');
+  script(root, 'move', '1', 'build', '--force');
+  script(root, 'usage', '1', '--usd', '1.7', '--model', 'claude-opus-5-5');
+  let d = featureJson(root, '001');
+  assert.ok(d.history.some((h) => /85% of the build cap/.test(h.note)));
+  script(root, 'usage', '1', '--usd', '0.5', '--model', 'claude-opus-5-5');
+  d = featureJson(root, '001');
+  assert.equal(d.awaiting, 'budget');
+  assert.match(d.blocked, /\$2\.20 at build, over that station's \$2\.00 cap \(limits\.budgets\.build\)/);
+  const refused = script(root, 'move', '1', 'verify');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /limits\.budgets\.build/);
+  assert.match(script(root, 'usage', '1').stdout, /station build\s+\$2\.20 of \$2\.00/);
+  script(root, 'approve', '1', 'budget', '--by', 'Ana');
+  d = featureJson(root, '001');
+  assert.equal(d.approvals.budget.stations.build, 4.2);
+  assert.equal(d.approvals.budget.usd, undefined); // the feature cap wasn't hit, so it stays as configured
+  assert.match(d.history.at(-1).note, /budget approved by Ana \(build \$4\.20\)/);
+  assert.equal(script(root, 'move', '1', 'verify').status, 0);
+  // The dashboard's approve path reads the same caps.
+  const f = findFeature(root, '1');
+  approve(f, 'budget', 'Ana');
+  assert.match(findFeature(root, '1').history.at(-1).note, /budget approved by Ana/);
+});
+
+test('limits: returns, back-to and moves caps hand the feature to a person; per-type overrides apply', () => {
+  const root = tmp();
+  install(root, { autonomy: 4 });
+  setConfig(root, { limits: { returns: { verify: 2 }, backTo: { build: 5 }, moves: { change: 6 }, types: { fix: { backTo: { build: 1 } } } } });
+  script(root, 'new', 'Thing', '--type', 'change');
+  script(root, 'move', '1', 'verify', '--force');
+  script(root, 'move', '1', 'build', '--cause', 'code');
+  assert.equal(featureJson(root, '001').blocked, null);
+  script(root, 'move', '1', 'verify', '--force');
+  script(root, 'move', '1', 'build', '--cause', 'code');
+  let d = featureJson(root, '001');
+  assert.equal(d.metrics.returns.verify, 2);
+  assert.equal(d.metrics.backTo.build, 2);
+  assert.match(d.blocked, /Verify has sent this back 2 times \(limits\.returns\.verify: 2\)/);
+  assert.equal(d.awaiting, 'budget');
+  assert.equal(script(root, 'move', '1', 'verify').status, 1);
+  script(root, 'approve', '1', 'budget', '--by', 'Ana');
+  d = featureJson(root, '001');
+  assert.equal(d.approvals.budget.returns.verify, 4);
+  assert.equal(d.blocked, null);
+  // Moves: spec→verify, verify→build ×2, build→verify = 4 so far; two more reach the cap of 6.
+  script(root, 'move', '1', 'verify');
+  script(root, 'move', '1', 'review', '--force');
+  d = featureJson(root, '001');
+  assert.equal(d.metrics.moves, 6);
+  assert.match(d.blocked, /station moves: 6 of 6 \(limits\.moves\.change\)/);
+
+  // A fix may only be sent back to build once (limits.types.fix.backTo.build).
+  script(root, 'new', 'Typo', '--type', 'fix');
+  script(root, 'move', '2', 'verify', '--force');
+  script(root, 'move', '2', 'build', '--cause', 'code');
+  assert.match(featureJson(root, '002').blocked, /work sent back to build: 1 of 1 \(limits\.backTo\.build\)/);
+});
+
+test('limits: subagents are counted by the hook and capped in total, per agent and by the reserve', () => {
+  const root = tmp();
+  install(root, { autonomy: 4 });
+  setConfig(root, { limits: { moves: { feature: 4 }, subagents: { total: 4, agents: { 'buildline-spec-critic': 1 }, reserve: 2 } } });
+  script(root, 'new', 'Saved carts');
+  hook(root, 'prompt', { session_id: 's1', prompt: '/buildline-spec 1' });
+  const spawn = (type) => hook(root, 'pre', { session_id: 's1', tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'x' } });
+  assert.equal(spawn('buildline-spec-critic').status, 0);
+  const again = spawn('buildline-spec-critic');
+  assert.equal(again.status, 2);
+  assert.match(again.stderr, /buildline-spec-critic runs 1 of 1 \(limits\.subagents\.agents\.buildline-spec-critic\)/);
+  assert.equal(spawn('Explore').status, 0);
+  let d = featureJson(root, '001');
+  assert.deepEqual([d.metrics.subagents.total, d.metrics.subagents.byStation.spec, d.metrics.subagents.byAgent.Explore], [2, 2, 1]);
+  // Two station moves used of four: with the reserve at 2, only required checks may start.
+  script(root, 'move', '1', 'design', '--force');
+  script(root, 'move', '1', 'plan', '--force');
+  const optional = spawn('buildline-try-run');
+  assert.equal(optional.status, 2);
+  assert.match(optional.stderr, /2 station moves left \(limits\.subagents\.reserve: 2\)/);
+  assert.equal(spawn('buildline-verifier').status, 0);
+  // Harnesses without hooks ask the script; the total cap (4) stops the fifth.
+  assert.equal(script(root, 'spawn', '1', 'buildline-reviewer').status, 0);
+  const fifth = script(root, 'spawn', '1', 'buildline-reviewer');
+  assert.equal(fifth.status, 1);
+  assert.match(fifth.stderr, /subagents 4 of 4 \(limits\.subagents\.total\)/);
+  // Subagent caps deny the next subagent but don't block the feature.
+  d = featureJson(root, '001');
+  assert.equal(d.blocked, null);
+  assert.equal(hook(root, 'pre', { session_id: 's1', tool_name: 'Edit', tool_input: { file_path: path.join(root, 'src/a.js'), old_string: 'a', new_string: 'b' } }).status, 0);
+});
+
+test('limits: BUILDLINE_LIMITS merges a shared file over buildline.json without writing it back', () => {
+  const root = tmp();
+  install(root, { autonomy: 4 });
+  setConfig(root, { budgets: { feature: 100 }, limits: { returns: { review: 3 } } });
+  const shared = path.join(root, 'org-limits.json');
+  fs.writeFileSync(shared, JSON.stringify({ budgets: { feature: 1 }, limits: { budgets: { spec: 0.5 } } }));
+  const env = { ...process.env, BUILDLINE_LIMITS: shared };
+  const run = (...args) => spawnSync(process.execPath, [path.join(root, '.buildline/bin/feature.mjs'), ...args], { encoding: 'utf8', env });
+  run('new', 'Saved carts');
+  run('usage', '1', '--usd', '0.6', '--model', 'claude-opus-5-5');
+  const d = featureJson(root, '001');
+  assert.match(d.blocked, /\$0\.60 at spec, over that station's \$0\.50 cap/);
+  assert.match(run('usage', '1').stdout, /of \$1\.00/);
+  const cfg = JSON.parse(read(root, '.buildline/buildline.json'));
+  assert.equal(cfg.budgets.feature, 100);
+  assert.deepEqual(cfg.limits, { returns: { review: 3 } });
 });
 
 const hostHook = (root, mode, host, input) =>

@@ -23,7 +23,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { reviewConfig, globToRegex, planScope, inScope, budgetOf, recordUsage } from './feature.mjs';
+import { reviewConfig, globToRegex, planScope, inScope, budgetBlocker, spawnBlocker, recordSpawn, effectiveConfig, recordUsage } from './feature.mjs';
 
 const root = process.env.CLAUDE_PROJECT_DIR || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const featuresDir = path.join(root, '.buildline', 'features');
@@ -190,9 +190,10 @@ function lockedTests(tool, ti, file) {
 }
 
 /**
- * A feature over its budget is blocked until a person approves more. Until then the
+ * A feature over a budget or limit is blocked until a person approves more. Until then the
  * session working on it can't edit files or start subagents; it can still read, run
- * commands and use feature.mjs to block and ask.
+ * commands and use feature.mjs to block and ask. A subagent that may start is counted
+ * against limits.subagents (total, per station, per agent name).
  */
 function overBudget(tool, ti, sessionId) {
   if (!['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Agent', 'Task'].includes(tool)) return;
@@ -201,13 +202,12 @@ function overBudget(tool, ti, sessionId) {
   const mine = readJson(path.join(sessionsDir, `${String(sessionId || '').replace(/[^\w-]/g, '')}.json`))?.feature;
   const feature = mine && features().find((f) => f.data.id === mine);
   if (!feature || ['done', 'dropped'].includes(feature.data.status)) return;
-  const config = readJson(path.join(root, '.buildline', 'buildline.json')) || {};
-  const b = budgetOf(feature.data, config);
-  if (!b.over) return;
-  deny(
-    `buildline guard: ${feature.data.id} has spent $${b.spent.toFixed(2)} of its $${b.cap.toFixed(2)} budget. Stop and ask the person: "Approve more budget for ${feature.data.id}?". ` +
-      `If they say yes, record it with node .buildline/bin/feature.mjs approve ${feature.data.id} budget --by "<their name>" [--usd <new cap>].`,
-  );
+  const config = effectiveConfig(readJson(path.join(root, '.buildline', 'buildline.json')) || {});
+  const subagent = ['Agent', 'Task'].includes(tool);
+  const agent = ti.subagent_type || 'general-purpose';
+  const why = subagent ? spawnBlocker(feature.data, config, agent) : budgetBlocker(feature.data, config);
+  if (why) deny(`buildline guard: ${why}`);
+  if (subagent) recordSpawn(root, feature.data.id, agent);
 }
 
 /**
