@@ -3,13 +3,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { render, templatesDir } from './render.js';
-import { moveBlocker, sensitiveBlocker, approval, reviewConfig, DROPPED, isResolved, epicSummary, epicNote, dropData, reopenData, CAUSES, isReturn, causeProblem, countCause } from '../templates/bin/feature.mjs';
+import { moveBlocker, sensitiveBlocker, routeBlocker, budgetBlocker, budgetOf, clearAnswered, approval, reviewConfig, TYPES, SKIPS, firstStation, DROPPED, isResolved, epicSummary, epicNote, dropData, reopenData, CAUSES, isReturn, causeProblem, countCause } from '../templates/bin/feature.mjs';
 
-export { moveBlocker, sensitiveBlocker, reviewConfig, DROPPED, isResolved, epicSummary, epicNote, CAUSES, isReturn, causeProblem };
+export { moveBlocker, sensitiveBlocker, routeBlocker, budgetBlocker, budgetOf, reviewConfig, TYPES, SKIPS, DROPPED, isResolved, epicSummary, epicNote, CAUSES, isReturn, causeProblem };
 
 export const STATIONS = ['new', 'spec', 'design', 'plan', 'build', 'verify', 'review', 'ship', 'done'];
-export const TYPES = ['fix', 'feature', 'epic'];
-export const APPROVAL_STAGES = ['spec', 'design', 'plan', 'sensitive'];
+export const APPROVAL_STAGES = ['spec', 'design', 'plan', 'sensitive', 'budget'];
+const skips = (f, station) => (SKIPS[f.type] || []).includes(station);
 
 export const featuresDir = (root) => path.join(root, '.buildline', 'features');
 const today = () => new Date().toISOString().slice(0, 10);
@@ -82,7 +82,7 @@ export function createFeature(root, { title, type = 'feature', owner = null, par
     slug,
     title: title.trim(),
     type,
-    status: type === 'fix' ? 'build' : 'spec',
+    status: firstStation(type),
     owner,
     parent,
     blocked: null,
@@ -132,16 +132,20 @@ export function outcomes(features, at = new Date()) {
   };
 }
 
-export function approve(feature, stage, by) {
+export function approve(feature, stage, by, { usd = null } = {}) {
   if (!APPROVAL_STAGES.includes(stage)) throw new Error(`Approval stage must be one of: ${APPROVAL_STAGES.join(', ')}`);
-  feature.approvals = { ...feature.approvals, [stage]: approval(path.resolve(feature.path, '..', '..', '..'), stage, by || 'unknown') };
-  if (stage === 'sensitive' && feature.awaiting === 'sensitive') Object.assign(feature, { blocked: null, awaiting: null });
-  feature.history = [...(feature.history || []), { at: now(), station: stage, note: `${stage} approved by ${by || 'unknown'}` }];
+  const { path: _p, dir: _d, error: _e, ...data } = feature;
+  feature.approvals = { ...feature.approvals, [stage]: approval(path.resolve(feature.path, '..', '..', '..'), stage, by || 'unknown', data, usd) };
+  clearAnswered(feature, stage);
+  const cap = stage === 'budget' ? ` (cap $${feature.approvals.budget.usd.toFixed(2)})` : '';
+  feature.history = [...(feature.history || []), { at: now(), station: stage, note: `${stage} approved by ${by || 'unknown'}${cap}` }];
   return saveFeature(feature);
 }
 
 // Where a feature goes once the approval for its own station is in.
 const AFTER_APPROVAL = { spec: 'design', design: 'plan', plan: 'build' };
+/** Where `feature` goes after `stage` is approved: the next station its type doesn't skip. */
+const afterApproval = (feature, stage) => (stage === 'spec' && skips(feature, 'design') ? 'plan' : AFTER_APPROVAL[stage]);
 
 /**
  * The approval a person can give a feature right now (the one it's waiting on, or the
@@ -154,7 +158,7 @@ export function pendingApproval(feature, autonomy = 2, all = null) {
   if (asked) return { stage: asked };
   if (feature.blocked) return { reason: `${feature.id} is blocked: answer it in the session that asked` };
   const stage = feature.status;
-  if (!AFTER_APPROVAL[stage] || feature.type === 'fix') return { reason: `${feature.id} isn't waiting on an approval` };
+  if (!AFTER_APPROVAL[stage] || skips(feature, stage)) return { reason: `${feature.id} isn't waiting on an approval` };
   if (feature.approvals?.[stage]) return { stage, given: true }; // approved, but nobody moved it on
   if (stage === 'spec' && /TODO/.test(readSpecSection(feature, 'Acceptance') || 'TODO')) return { reason: `${feature.id} has no acceptance criteria yet: nothing to approve` };
   if (stage === 'plan' && !(feature.tasks || []).length) return { reason: `${feature.id} has no task plan yet: nothing to approve` };
@@ -171,8 +175,8 @@ export function approveAndAdvance(root, feature, by, config = {}, all = null) {
   const { stage, given, reason } = pendingApproval(feature, autonomy, all);
   if (!stage) throw new Error(reason);
   if (!given) approve(feature, stage, by);
-  const to = stage === 'sensitive' ? (feature.status === 'review' ? 'ship' : null) : stage === feature.status ? AFTER_APPROVAL[stage] : null;
-  const blocked = !to || moveBlocker(feature, to, autonomy, all) || sensitiveBlocker(root, feature, to, config);
+  const to = stage === 'sensitive' ? (feature.status === 'review' ? 'ship' : null) : stage === feature.status ? afterApproval(feature, stage) : null;
+  const blocked = !to || moveBlocker(feature, to, autonomy, all) || budgetBlocker(feature, config, to) || routeBlocker(root, feature, to, config) || sensitiveBlocker(root, feature, to, config);
   if (blocked && given) throw new Error(`${feature.id} ${stage} is already approved`);
   if (blocked) return { stage, movedTo: null, given };
   setStatus(feature, to, given ? `Moved on from ${stage} (approved by ${feature.approvals[stage].by})` : `${stage} approved by ${by || 'unknown'}, moved to ${to}`);
@@ -194,22 +198,23 @@ export function nextAction(feature, autonomy = 2, all = null) {
   const a = feature.approvals || {};
   const tasks = feature.tasks || [];
   const passing = tasks.filter((t) => t.passes).length;
+  if (feature.blocked && feature.awaiting === 'budget') return { who: 'eng', text: `blocked: ${feature.blocked}`, cmd: `buildline approve ${feature.id} budget` };
   if (feature.blocked && feature.awaiting === 'sensitive') return { who: 'eng', text: `blocked: ${feature.blocked}`, cmd: `buildline approve ${feature.id} sensitive` };
   if (feature.blocked) return { who: 'human', text: `blocked: ${feature.blocked}` };
   switch (feature.status) {
     case 'spec':
       if (/TODO/.test(readSpecSection(feature, 'Acceptance') || 'TODO')) return { who: 'pm', text: 'needs requirements & acceptance', cmd: `/buildline-spec ${feature.id}` };
-      return autonomy <= 3 && !a.spec ? { who: 'pm', text: 'waiting on spec approval', cmd: `buildline approve ${feature.id} spec` } : { who: 'agent', text: 'ready for design', cmd: `/buildline-design ${feature.id}` };
+      return autonomy <= 3 && !a.spec ? { who: 'pm', text: 'waiting on spec approval', cmd: `buildline approve ${feature.id} spec` } : skips(feature, 'design') ? { who: 'agent', text: 'ready for a plan', cmd: `/buildline-plan ${feature.id}` } : { who: 'agent', text: 'ready for design', cmd: `/buildline-design ${feature.id}` };
     case 'design':
       if (autonomy <= 1 && a.design) return { who: 'agent', text: 'ready for a plan', cmd: `/buildline-plan ${feature.id}` };
       return { who: 'designer', text: 'needs UX / technical design', cmd: `/buildline-design ${feature.id}` };
     case 'plan':
       if (!tasks.length) return { who: 'eng', text: 'needs a task plan', cmd: `/buildline-plan ${feature.id}` };
-      if (feature.type !== 'fix' && autonomy <= 2 && !a.plan) return { who: 'eng', text: 'waiting on plan approval', cmd: `buildline approve ${feature.id} plan` };
+      if (!skips(feature, 'plan') && autonomy <= 2 && !a.plan) return { who: 'eng', text: 'waiting on plan approval', cmd: `buildline approve ${feature.id} plan` };
       return { who: 'agent', text: 'ready to build', cmd: `/buildline-build ${feature.id}` };
     case 'build':
-      if (feature.type !== 'fix' && autonomy <= 3 && !a.spec) return { who: 'pm', text: 'waiting on spec approval', cmd: `buildline approve ${feature.id} spec` };
-      if (feature.type !== 'fix' && autonomy <= 2 && !a.plan && tasks.length) return { who: 'eng', text: 'waiting on plan approval', cmd: `buildline approve ${feature.id} plan` };
+      if (!skips(feature, 'spec') && autonomy <= 3 && !a.spec) return { who: 'pm', text: 'waiting on spec approval', cmd: `buildline approve ${feature.id} spec` };
+      if (!skips(feature, 'plan') && autonomy <= 2 && !a.plan && tasks.length) return { who: 'eng', text: 'waiting on plan approval', cmd: `buildline approve ${feature.id} plan` };
       return { who: 'agent', text: tasks.length ? `${passing}/${tasks.length} tasks passing` : 'ready to build', cmd: autonomy >= 3 ? `buildline run ${feature.id}` : `/buildline-build ${feature.id}` };
     case 'verify':
       return { who: 'agent', text: 'ready for verification', cmd: `/buildline-verify ${feature.id}` };

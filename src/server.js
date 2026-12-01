@@ -8,8 +8,8 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import pc from 'picocolors';
-import { listFeatures, findFeature, createFeature, approve, setStatus, reopenFeature, nextAction, readSessions, liveState, causeProblem, CAUSES } from './features.js';
-import { flow, causes, waits, waitingOnPeople, returnsOf, REMEDY } from './insights.js';
+import { listFeatures, findFeature, createFeature, approve, setStatus, reopenFeature, nextAction, readSessions, liveState, causeProblem, budgetOf, CAUSES } from './features.js';
+import { flow, causes, waits, waitingOnPeople, returnsOf, spend, REMEDY } from './insights.js';
 import { AUTONOMY, VERSION } from './install.js';
 import { goalFor } from './cli.js';
 
@@ -42,7 +42,7 @@ function state(root, opts = {}) {
   const features = all.map(({ path: _p, ...f }) => {
     const next = nextAction({ ...f, path: _p }, config.autonomy, all);
     const live = liveState(f, sessions);
-    return { ...f, next, live, goal: goalFor(f), returns: returnsOf(f), waits: waits(f, { waitingNow: waitingOnPeople(f, next, live) }) };
+    return { ...f, next, live, goal: goalFor(f), returns: returnsOf(f), budget: budgetOf(f, config), waits: waits(f, { waitingNow: waitingOnPeople(f, next, live) }) };
   });
   const contextDir = path.join(root, '.buildline', 'context');
   const context = fs.existsSync(contextDir)
@@ -53,7 +53,7 @@ function state(root, opts = {}) {
     : [];
   context.push({ name: 'principles', path: '.buildline/principles.md', todo: false });
   const why = causes(all);
-  const insights = { flow: flow(all), causes: why.map((c) => ({ ...c, remedy: REMEDY[c.cause] })), unknown: why.unknown, total: why.total, meanings: CAUSES };
+  const insights = { flow: flow(all), causes: why.map((c) => ({ ...c, remedy: REMEDY[c.cause] })), unknown: why.unknown, total: why.total, meanings: CAUSES, spend: spend(all, config) };
   return { version: VERSION, config, autonomyLabel: AUTONOMY[config.autonomy]?.label, features, context, insights };
 }
 
@@ -121,7 +121,7 @@ export function serve(root, opts = {}) {
         const f = findFeature(root, decodeURIComponent(m[1]));
         if (!f) return send(404, { error: 'No such feature' });
         const body = JSON.parse(await readBody(req));
-        if (m[2] === 'approve') approve(f, body.stage, body.by);
+        if (m[2] === 'approve') approve(f, body.stage, body.by, { usd: body.usd ?? null });
         else if (m[2] === 'reopen') reopenFeature(f, body.status, body.note);
         else {
           const bad = causeProblem(f.status, body.status, body.cause ?? null);

@@ -5,7 +5,9 @@
 // hand: it stamps real times, keeps history, and refuses moves that skip a human
 // approval the autonomy level requires.
 //
-//   node .buildline/bin/feature.mjs new "<title>" [--type fix|feature|epic] [--parent <id>]
+//   node .buildline/bin/feature.mjs new "<title>" [--type fix|change|feature|epic] [--parent <id>]
+//   node .buildline/bin/feature.mjs type <id> <fix|change|feature|epic> [--note "why"]
+//                                   (re-size it; going up sends it back to the first station it skipped)
 //   node .buildline/bin/feature.mjs show <id>
 //   node .buildline/bin/feature.mjs move <id> <station> [--note "…"] [--cause spec|design|plan|process|code]
 //                                   (--cause is required when verify or review sends work back)
@@ -17,7 +19,10 @@
 //   node .buildline/bin/feature.mjs log <id> "<note>"
 //   node .buildline/bin/feature.mjs block <id> "<question or reason>"
 //   node .buildline/bin/feature.mjs unblock <id> [--note "…"]
-//   node .buildline/bin/feature.mjs approve <id> <spec|design|plan|sensitive> --by "<name>"   (only when that person said yes)
+//   node .buildline/bin/feature.mjs approve <id> <spec|design|plan|sensitive|budget> --by "<name>" [--usd <new cap>]
+//                                   (only when that person said yes)
+//   node .buildline/bin/feature.mjs usage <id> [--model <m> --input N --output N --cache-read N --cache-write N --usd X]
+//                                   (report what a session spent; with no numbers, print the feature's spend and budget)
 //   node .buildline/bin/feature.mjs drop <id> "<why>" [--by "<name>"] [--branch <name>]         (only when a person said so)
 //   node .buildline/bin/feature.mjs reopen <id> <station> [--note "…"]
 import fs from 'node:fs';
@@ -26,8 +31,13 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const STATIONS = ['new', 'spec', 'design', 'plan', 'build', 'verify', 'review', 'ship', 'done'];
-const TYPES = ['fix', 'feature', 'epic'];
-const STAGES = ['spec', 'design', 'plan', 'sensitive'];
+export const TYPES = ['fix', 'change', 'feature', 'epic'];
+// Stations a type doesn't go through. A fix starts at build; a change is a feature with no
+// UX or architecture decisions, so it goes spec → plan. Moving into a skipped station is refused:
+// re-size the feature instead (`type <id> feature`), so the route it took stays honest.
+export const SKIPS = { fix: ['spec', 'design', 'plan'], change: ['design'], feature: [], epic: [] };
+export const firstStation = (type) => STATIONS.find((s) => s !== 'new' && !(SKIPS[type] || []).includes(s));
+const STAGES = ['spec', 'design', 'plan', 'sensitive', 'budget'];
 const now = () => new Date().toISOString();
 
 // ---- root cause of a return ---------------------------------------------------------
@@ -51,9 +61,9 @@ export function causeProblem(from, to, cause) {
   return null;
 }
 
-/** Approvals a feature needs before it may leave a station, by autonomy level. Fixes need none. */
+/** Approvals a feature needs before it may leave a station, by autonomy level. Skipped stations need none, so fixes need none. */
 export function requiredApproval(station, autonomy, type) {
-  if (type === 'fix') return null;
+  if ((SKIPS[type] || []).includes(station)) return null;
   if (station === 'spec' && autonomy <= 3) return 'spec';
   if (station === 'design' && autonomy <= 1) return 'design';
   if (station === 'plan' && autonomy <= 2) return 'plan';
@@ -115,6 +125,10 @@ export function moveBlocker(feature, to, autonomy, all = null) {
   const from = STATIONS.indexOf(feature.status);
   const target = STATIONS.indexOf(to);
   if (target < 0) return `Unknown station "${to}". Use one of: ${STATIONS.join(', ')}.`;
+  if ((SKIPS[feature.type] || []).includes(to)) {
+    const up = to === 'design' ? 'feature' : 'change';
+    return `A ${feature.type} doesn't go through ${to}. If it needs one, it is bigger than a ${feature.type}: re-size it with node .buildline/bin/feature.mjs type ${feature.id} ${up} --note "<why>".`;
+  }
   // An epic is an index: it closes when nothing under it is left in flight. Its children carry the approvals.
   if (feature.type === 'epic' && to === 'done' && all) {
     const { open } = epicSummary(feature, all);
@@ -245,6 +259,154 @@ export function sensitiveBlocker(root, feature, to, config) {
   return `Touches sensitive paths (${files}), so a person approves it before ship.${again}`;
 }
 
+// ---- route by size -----------------------------------------------------------------
+// Work that touches paths needing the full route (`routing.feature`, by default the
+// sensitive paths) can't go the short way as a fix or a change.
+
+const LIGHT = ['fix', 'change'];
+export const fullRouteGlobs = (config) => (Array.isArray(config?.routing?.feature) ? config.routing.feature : reviewConfig(config).sensitive);
+
+/** The files that make a fix or change too small for its work, or [] when it fits. */
+export function routeHits(root, data, config, type = data.type) {
+  if (!LIGHT.includes(type)) return [];
+  const files = [...new Set([...planScope(data).filter((p) => !/[*?]/.test(p)), ...changedFiles(root, data.id)])];
+  return matchSensitive(files, fullRouteGlobs(config));
+}
+
+/** Why `data` can't move forward to `to` as a fix or change, or null. */
+export function routeBlocker(root, data, to, config) {
+  if (STATIONS.indexOf(to) <= STATIONS.indexOf(data.status) || to === 'done') return null;
+  const hits = routeHits(root, data, config);
+  if (!hits.length) return null;
+  const files = hits.slice(0, 5).join(', ') + (hits.length > 5 ? ` and ${hits.length - 5} more` : '');
+  return `${data.id} is a ${data.type} but touches ${files}, which needs the full feature route (routing.feature in buildline.json). ` +
+    `Re-size it: node .buildline/bin/feature.mjs type ${data.id} feature --note "<why>". It goes back to the first station it skipped.`;
+}
+
+// ---- budgets -----------------------------------------------------------------------
+// `budgets` in buildline.json caps what a feature may spend, in USD, by type
+// ({ "fix": 3, "change": 10, "feature": 30 }). At 80% the views warn; at the cap the
+// feature is blocked until a person approves more (`approve <id> budget`).
+
+export const BUDGET_WARN = 0.8;
+
+/** { cap, spent, ratio, warn, over, unpriced } for a feature. cap is null when no budget applies. */
+export function budgetOf(data, config) {
+  const base = Number(config?.budgets?.[data?.type]);
+  const raised = Number(data?.approvals?.budget?.usd);
+  const cap = Number.isFinite(raised) ? raised : Number.isFinite(base) && base > 0 ? base : null;
+  const spent = Number(data?.usage?.usd) || 0;
+  const ratio = cap ? spent / cap : 0;
+  return { cap, spent, ratio, warn: cap != null && ratio >= BUDGET_WARN, over: cap != null && spent >= cap, unpriced: data?.usage?.unpriced || 0 };
+}
+
+const usd = (n) => `$${(Number(n) || 0).toFixed(2)}`;
+
+/** Why `data` can't move on because it spent its budget, or null. Moving to done is always fine. */
+export function budgetBlocker(data, config, to = null) {
+  const b = budgetOf(data, config);
+  if (!b.over || to === 'done') return null;
+  return `${data.id} has spent ${usd(b.spent)} of its ${usd(b.cap)} budget. Ask the person: "Approve more budget for ${data.id}?". ` +
+    `If they say yes in this conversation, record it with node .buildline/bin/feature.mjs approve ${data.id} budget --by "<their name>" [--usd <new cap>]. ` +
+    'They can also approve in npx buildline ui. Stop work on it until then.';
+}
+
+/** The cap an approval raises the budget to: what the person said, or another type budget on top of what's spent. */
+function raisedCap(data, config, asked) {
+  const n = Number(asked);
+  if (asked != null && asked !== true && !(n > 0)) throw new Error('--usd must be a positive number (the new cap in USD).');
+  const b = budgetOf(data, config);
+  if (n > 0) return n;
+  return Number((b.spent + (Number(config?.budgets?.[data.type]) || b.cap || 0)).toFixed(2));
+}
+
+// ---- usage -------------------------------------------------------------------------
+// What sessions spent on a feature, from any harness: the Claude Code hook reads the
+// transcript's own cost, `buildline step --headless` reads Codex and Gemini output, and
+// anything else reports it with `usage <id> --model … --input … --output …`. Totals live
+// in feature.json; nothing else is written. USD comes from the tool when it reports it,
+// else from `pricing` in buildline.json (USD per million tokens, matched on part of the
+// model name: { "gpt-5": { "input": 1.25, "output": 10, "cacheRead": 0.125 } }).
+
+const TOKENS = ['input', 'output', 'cacheRead', 'cacheWrite'];
+
+/** USD for `tokens` on `model` from config.pricing, or null when the model has no price. */
+export function priceOf(config, model, tokens) {
+  const table = config?.pricing || {};
+  const m = String(model || '').toLowerCase();
+  const key = Object.keys(table).filter((k) => m.includes(k.toLowerCase())).sort((a, b) => b.length - a.length)[0];
+  if (!key) return null;
+  const r = table[key];
+  return TOKENS.reduce((sum, k) => sum + ((Number(tokens[k]) || 0) * (Number(r[k]) || 0)) / 1e6, 0);
+}
+
+/** Add one usage report to feature data (mutates). Returns the USD added, or null when unpriced. */
+export function addUsage(data, row, config) {
+  const tokens = Object.fromEntries(TOKENS.map((k) => [k, Math.max(0, Math.round(Number(row[k]) || 0))]));
+  const given = row.usd != null && row.usd !== true && Number.isFinite(Number(row.usd)) ? Math.max(0, Number(row.usd)) : null;
+  const cost = given ?? priceOf(config, row.model, tokens);
+  const count = tokens.input + tokens.output;
+  const u = (data.usage ??= { usd: 0, tokens: Object.fromEntries(TOKENS.map((k) => [k, 0])), unpriced: 0, byStation: {}, byModel: {} });
+  for (const k of TOKENS) u.tokens[k] = (u.tokens[k] || 0) + tokens[k];
+  if (cost == null) u.unpriced = (u.unpriced || 0) + count;
+  const add = (bucket, key) => {
+    const b = (bucket[key] ??= { usd: 0, tokens: 0 });
+    b.usd = Number((b.usd + (cost || 0)).toFixed(6));
+    b.tokens += count;
+  };
+  add((u.byStation ??= {}), row.station || data.status);
+  add((u.byModel ??= {}), row.model || 'unknown');
+  u.usd = Number(((u.usd || 0) + (cost || 0)).toFixed(6));
+  u.updated = now();
+  return cost;
+}
+
+/**
+ * Record usage on a feature and apply its budget: warn once at 80%, block at the cap.
+ * Returns { data, budget, crossed } where crossed is 'warn' | 'over' | null.
+ */
+export function recordUsage(root, ref, row) {
+  const f = load(root, ref);
+  const config = configOf(root);
+  const before = budgetOf(f.data, config);
+  addUsage(f.data, row, config);
+  const after = budgetOf(f.data, config);
+  let crossed = null;
+  if (after.over && !before.over) {
+    crossed = 'over';
+    if (!f.data.blocked && !isResolved(f.data)) Object.assign(f.data, { blocked: `Over budget: spent ${usd(after.spent)} of ${usd(after.cap)}. Approve more?`, awaiting: 'budget' });
+    record(f.data, f.data.status, `Budget: spent ${usd(after.spent)} of ${usd(after.cap)}`);
+  } else if (after.warn && !before.warn) {
+    crossed = 'warn';
+    record(f.data, f.data.status, `Budget: ${Math.round(after.ratio * 100)}% used (${usd(after.spent)} of ${usd(after.cap)})`);
+  }
+  save(f);
+  return { data: f.data, budget: after, crossed };
+}
+
+/** Change a feature's type. Going up to a type that doesn't skip a station it skipped sends it back there. */
+export function retype(root, ref, type, { note } = {}) {
+  if (!TYPES.includes(type)) throw new Error(`Type must be one of: ${TYPES.join(', ')}`);
+  const f = load(root, ref);
+  const from = f.data.type;
+  if (from === type) return f.data;
+  if (f.data.status === DROPPED || f.data.status === 'done') throw new Error(`${f.data.id} is ${f.data.status}; its type stays as it was.`);
+  const hits = routeHits(root, f.data, configOf(root), type);
+  if (hits.length) throw new Error(`${f.data.id} touches ${hits.slice(0, 5).join(', ')}, which needs the full feature route, so it can't be a ${type}.`);
+  f.data.type = type;
+  const cur = STATIONS.indexOf(f.data.status);
+  // The first station the old type skipped, the new one doesn't, and the feature is already past.
+  const back = STATIONS.find((s, i) => i < cur && (SKIPS[from] || []).includes(s) && !(SKIPS[type] || []).includes(s));
+  const text = `Re-sized from ${from} to ${type}${note && note !== true ? `: ${note}` : ''}`;
+  if (back) {
+    const was = f.data.status;
+    f.data.status = back;
+    record(f.data, back, `${text}. Back to ${back}, which a ${from} skipped`, { from: was });
+  } else record(f.data, f.data.status, text);
+  save(f);
+  return f.data;
+}
+
 export function featuresDir(root) {
   return path.join(root, '.buildline', 'features');
 }
@@ -309,6 +471,8 @@ export function move(root, ref, to, { note, force = false, cause = null } = {}) 
   const blocker = f.data.status === DROPPED || to === DROPPED || !force ? moveBlocker(f.data, to, autonomyOf(root), f.data.type === 'epic' ? loadAll(root) : null) : null;
   if (blocker) throw new Error(blocker);
   const config = configOf(root);
+  const limit = force ? null : budgetBlocker(f.data, config, to) || routeBlocker(root, f.data, to, config);
+  if (limit) throw new Error(limit);
   const sensitive = force ? null : sensitiveBlocker(root, f.data, to, config);
   if (sensitive) {
     f.data.blocked = sensitive;
@@ -341,16 +505,27 @@ export function move(root, ref, to, { note, force = false, cause = null } = {}) 
   return f.data;
 }
 
-/** An approval record. A sensitive-path approval is tied to the commit the person saw. */
-export const approval = (root, stage, by) => ({ by, at: now(), ...(stage === 'sensitive' ? { commit: headCommit(root) } : {}) });
+/**
+ * An approval record. A sensitive-path approval is tied to the commit the person saw; a
+ * budget approval carries the new cap (`usd`, or another type budget on top of what's spent).
+ */
+export function approval(root, stage, by, data = null, usdCap = null) {
+  if (stage === 'budget') return { by, at: now(), usd: raisedCap(data, configOf(root), usdCap) };
+  return { by, at: now(), ...(stage === 'sensitive' ? { commit: headCommit(root) } : {}) };
+}
 
-export function approve(root, ref, stage, by) {
+/** Clear the block an approval answers (sensitive paths, budget). */
+export const clearAnswered = (data, stage) => {
+  if (['sensitive', 'budget'].includes(stage) && data.awaiting === stage) Object.assign(data, { blocked: null, awaiting: null });
+};
+
+export function approve(root, ref, stage, by, { usd: usdCap = null } = {}) {
   if (!STAGES.includes(stage)) throw new Error(`Approval stage must be one of: ${STAGES.join(', ')}`);
   if (!by) throw new Error('Say who approved: --by "<name>". Only record an approval the person gave you.');
   const f = load(root, ref);
-  f.data.approvals = { ...f.data.approvals, [stage]: approval(root, stage, by) };
-  if (stage === 'sensitive' && f.data.awaiting === 'sensitive') Object.assign(f.data, { blocked: null, awaiting: null });
-  record(f.data, stage, `${stage} approved by ${by}`);
+  f.data.approvals = { ...f.data.approvals, [stage]: approval(root, stage, by, f.data, usdCap) };
+  clearAnswered(f.data, stage);
+  record(f.data, stage, `${stage} approved by ${by}${stage === 'budget' ? ` (cap ${usd(f.data.approvals.budget.usd)})` : ''}`);
   save(f);
   return f.data;
 }
@@ -443,7 +618,7 @@ export function create(root, title, { type = 'feature', parent = null, owner = n
   fs.mkdirSync(dir, { recursive: true });
   const at = now();
   const data = {
-    id, slug, title: title.trim(), type, status: type === 'fix' ? 'build' : 'spec', owner, parent, blocked: null,
+    id, slug, title: title.trim(), type, status: firstStation(type), owner, parent, blocked: null,
     approvals: {}, tasks: [], metrics: { reworks: 0, createdAt: at, shippedAt: null },
     history: [{ at, station: 'new', note: `Opened as ${type}` }], created: at, updated: at,
   };
@@ -494,7 +669,29 @@ function main(argv) {
     case 'move':
       return console.log('✔ ' + summary(move(root, ref, rest[0], { note: opts.note, force: !!opts.force, cause: opts.cause ?? null })));
     case 'approve':
-      return console.log('✔ ' + summary(approve(root, ref, rest[0], opts.by)));
+      return console.log('✔ ' + summary(approve(root, ref, rest[0], opts.by, { usd: opts.usd ?? null })));
+    case 'type':
+      return console.log('✔ ' + summary(retype(root, ref, rest[0], { note: opts.note })) + ` · type ${load(root, ref).data.type}`);
+    case 'usage': {
+      const config = configOf(root);
+      const numbers = ['input', 'output', 'cache-read', 'cache-write', 'usd'].some((k) => opts[k] != null);
+      if (numbers) {
+        const { budget, crossed } = recordUsage(root, ref, { model: opts.model === true ? null : opts.model, station: opts.station === true ? null : opts.station, input: opts.input, output: opts.output, cacheRead: opts['cache-read'], cacheWrite: opts['cache-write'], usd: opts.usd ?? null });
+        const cap = budget.cap != null ? ` of ${usd(budget.cap)}` : '';
+        console.log(`✔ recorded · ${load(root, ref).data.id} has spent ${usd(budget.spent)}${cap}`);
+        if (crossed === 'over') console.log('✘ ' + budgetBlocker(load(root, ref).data, config));
+        else if (crossed === 'warn') console.log(`! ${Math.round(budget.ratio * 100)}% of the budget used.`);
+        return;
+      }
+      const d = load(root, ref).data;
+      const b = budgetOf(d, config);
+      const u = d.usage || {};
+      console.log(`${d.id} ${d.title} · ${d.type} · spent ${usd(b.spent)}${b.cap != null ? ` of ${usd(b.cap)} (${Math.round(b.ratio * 100)}%)` : ' (no budget)'}${b.unpriced ? ` · ${b.unpriced} tokens unpriced` : ''}`);
+      for (const [label, bucket] of [['station', u.byStation], ['model', u.byModel]]) {
+        for (const [k, v] of Object.entries(bucket || {})) console.log(`  ${label.padEnd(8)}${k.padEnd(24)}${usd(v.usd).padStart(10)}  ${v.tokens} tokens`);
+      }
+      return;
+    }
     case 'task': {
       if (rest[0] === 'add') {
         const t = addTask(root, ref, rest.slice(1).join(' '), opts);

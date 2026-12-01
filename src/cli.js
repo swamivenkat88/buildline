@@ -7,8 +7,8 @@ import { detect, describeStack } from './detect.js';
 import { AGENTS, AUTONOMY, VERSION, makeConfig, plan, apply, removePlan, applyRemove, defaultGates } from './install.js';
 import { loadManifest } from './files.js';
 import { PHASES, MODEL_STATIONS, CLIS, modelFor, parseModel, parseModelList, describeModel, discoverModelOptions, checkModel, stationPrompt, launchArgs, externalClis } from './models.js';
-import { listFeatures, findFeature, createFeature, approve, setStatus, nextAction, moveBlocker, sensitiveBlocker, dropFeature, reopenFeature, outcomes, epicSummary, epicNote, isResolved, readSessions, liveState, causeProblem, DROPPED, STATIONS, TYPES } from './features.js';
-import { flow, causes, waits, waitingOnPeople, span, REMEDY } from './insights.js';
+import { listFeatures, findFeature, createFeature, approve, setStatus, nextAction, moveBlocker, sensitiveBlocker, dropFeature, reopenFeature, outcomes, epicSummary, epicNote, isResolved, readSessions, liveState, causeProblem, budgetBlocker, routeBlocker, budgetOf, DROPPED, STATIONS, TYPES } from './features.js';
+import { flow, causes, spend as spendOf, waits, waitingOnPeople, span, REMEDY } from './insights.js';
 import { chime } from './sound.js';
 import { drift as findDrift } from './drift.js';
 
@@ -236,6 +236,14 @@ export async function remove(root, opts) {
 
 // ---- status ------------------------------------------------------------------
 
+/** "  · $4.10 / $10" for a feature that has spent anything or has a budget; amber from 80%, red at the cap. */
+function spend(f, config) {
+  const b = budgetOf(f, config);
+  if (!b.spent && b.cap == null) return '';
+  const text = `$${b.spent.toFixed(2)}${b.cap != null ? ` / $${b.cap.toFixed(2)}` : ''}`;
+  return pc.dim('  · ') + (b.over ? pc.red(text) : b.warn ? pc.yellow(text) : pc.dim(text));
+}
+
 export function status(root, opts = {}) {
   const config = loadConfig(root);
   const features = listFeatures(root);
@@ -271,7 +279,7 @@ export function status(root, opts = {}) {
     const next = nextAction(f, config.autonomy, features);
     const station = f.status.padEnd(7);
     console.log(
-      `  ${pc.dim(f.id)}  ${(f.title || '').slice(0, 34).padEnd(34)}  ${pc.yellow(station)} ${bar(passing, tasks.length)}  ${who[next.who] || '      '} ${next.text}`,
+      `  ${pc.dim(f.id)}  ${(f.title || '').slice(0, 34).padEnd(34)}  ${pc.yellow(station)} ${bar(passing, tasks.length)}  ${who[next.who] || '      '} ${next.text}${spend(f, config)}`,
     );
     // How much of its time on the line this feature spent waiting on a person.
     const w = waits(f, { waitingNow: waitingOnPeople(f, next, liveState(f, sessions)) });
@@ -297,7 +305,7 @@ export function insights(root, opts = {}) {
     return { f, w: waits(f, { waitingNow: waitingOnPeople(f, next, liveState(f, sessions)) }) };
   });
   if (opts.json) {
-    console.log(JSON.stringify({ flow: rows, causes: { list: why, unknown: why.unknown, total: why.total }, waits: timed.map(({ f, w }) => ({ id: f.id, title: f.title, status: f.status, ...w })) }, null, 2));
+    console.log(JSON.stringify({ flow: rows, causes: { list: why, unknown: why.unknown, total: why.total }, spend: spendOf(features, config), waits: timed.map(({ f, w }) => ({ id: f.id, title: f.title, status: f.status, ...w })) }, null, 2));
     return;
   }
   console.log(`\n${pc.bold(config.project)} ${pc.dim('·')} insights from ${features.length} feature${features.length === 1 ? '' : 's'}\n`);
@@ -394,6 +402,7 @@ export async function newFeature(root, title, opts) {
         message: 'How big is it?',
         options: [
           { value: 'fix', label: 'Fix', hint: 'bug or small change: skips spec/design/plan' },
+          { value: 'change', label: 'Change', hint: 'several files, no new UX: skips design' },
           { value: 'feature', label: 'Feature', hint: 'new behaviour or UI: full pipeline' },
           { value: 'epic', label: 'Epic', hint: 'several PRs: will be split into features' },
         ],
@@ -402,7 +411,7 @@ export async function newFeature(root, title, opts) {
     );
   }
   const f = createFeature(root, { title, type: type || 'feature', owner: opts.owner || null, parent: opts.parent || null });
-  const next = f.type === 'fix' ? `/buildline-build ${f.id}` : `/buildline-spec ${f.id}`;
+  const next = f.status === 'build' ? `/buildline-build ${f.id}` : `/buildline-spec ${f.id}`;
   console.log(`${pc.green('✔')} Created ${pc.bold(f.id)} ${f.title} ${pc.dim(`(${f.type}) → .buildline/features/${f.dir}/`)}`);
   console.log(`  Next: ${pc.cyan(next)} in Claude Code, or edit ${pc.dim(`.buildline/features/${f.dir}/spec.md`)}`);
   return f;
@@ -412,8 +421,9 @@ export function approveFeature(root, ref, stage, opts) {
   const f = findFeature(root, ref);
   if (!f) throw new Error(`No feature matching "${ref}".`);
   const by = opts.by || process.env.GIT_AUTHOR_NAME || spawnSync('git', ['config', 'user.name'], { cwd: root, encoding: 'utf8' }).stdout?.trim() || process.env.USER;
-  approve(f, stage, by);
-  console.log(`${pc.green('✔')} ${f.id} ${stage} approved by ${by}`);
+  approve(f, stage, by, { usd: opts.usd ?? null });
+  const cap = stage === 'budget' ? pc.dim(` · budget now $${f.approvals.budget.usd.toFixed(2)}`) : '';
+  console.log(`${pc.green('✔')} ${f.id} ${stage} approved by ${by}${cap}`);
 }
 
 export function moveFeature(root, ref, station, opts) {
@@ -426,8 +436,8 @@ export function moveFeature(root, ref, station, opts) {
   if (f.status === DROPPED) throw new Error(`${f.id} is dropped (${f.dropped?.reason || 'no reason recorded'}). Run npx buildline reopen ${f.id} <station> to work on it again.`);
   const bad = causeProblem(f.status, station, opts.cause ?? null);
   if (bad && !(opts.force && opts.cause == null)) throw new Error(bad.replace(/--cause/, 'add --cause'));
-  const blocker = opts.force ? null : moveBlocker(f, station, config.autonomy ?? 2, all) || (sensitiveBlocker(root, f, station, config) && `${sensitiveBlocker(root, f, station, config)} Run npx buildline approve ${f.id} sensitive after looking at them.`);
-  if (blocker) throw new Error(blocker.replace(/node \.buildline\/bin\/feature\.mjs approve/, 'npx buildline approve') + ' Or pass --force.');
+  const blocker = opts.force ? null : moveBlocker(f, station, config.autonomy ?? 2, all) || budgetBlocker(f, config, station) || routeBlocker(root, f, station, config) || (sensitiveBlocker(root, f, station, config) && `${sensitiveBlocker(root, f, station, config)} Run npx buildline approve ${f.id} sensitive after looking at them.`);
+  if (blocker) throw new Error(blocker.replace(/node \.buildline\/bin\/feature\.mjs (approve|type)/, 'npx buildline $1') + ' Or pass --force.');
   const closing = f.type === 'epic' && station === 'done' ? epicNote(epicSummary(f, all)) : null;
   setStatus(f, station, [opts.note, closing && `Closed: ${closing}`].filter(Boolean).join('. ') || undefined, { cause: opts.cause });
   console.log(`${pc.green('✔')} ${f.id} → ${station}${opts.cause ? pc.dim(` (cause: ${opts.cause})`) : ''}${closing ? pc.dim(` (${closing})`) : ''}`);

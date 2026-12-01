@@ -63,6 +63,19 @@ main { padding: 16px 20px 40px; }
 .type-fix { background: var(--red-soft); color: var(--red); border-color: transparent; }
 .type-feature { background: var(--blue-soft); color: var(--blue); border-color: transparent; }
 .type-epic { background: var(--violet-soft); color: var(--violet); border-color: transparent; }
+.type-change { background: var(--green-soft); color: var(--green); border-color: transparent; }
+.spend { font-variant-numeric: tabular-nums; }
+.spend.warn { background: var(--accent-soft); color: var(--ink); border-color: transparent; }
+.spend.over { background: var(--red-soft); color: var(--red); border-color: transparent; }
+.cost .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.cost .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; }
+.cost .tile b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+.cost .tile small { color: var(--ink-3); font-size: 12px; }
+.flow.cost { display: flex; flex-direction: column; gap: 16px; }
+.cost .splits { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.cost .tiles { margin-bottom: 0; }
+.cost .delta { color: var(--accent); font-size: 12px; white-space: nowrap; }
+.flow .meter .w { background: var(--accent); } .flow .meter .o { background: var(--red); }
 .who { font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 4px; }
 .who-pm { background: var(--violet-soft); color: var(--violet); }
 .who-designer { background: var(--blue-soft); color: var(--blue); }
@@ -176,6 +189,7 @@ dialog h2 { margin: 0 0 12px; font-size: 17px; }
   <nav class="tabs" role="tablist">
     <button role="tab" aria-selected="true" data-view="board">Board</button>
     <button role="tab" aria-selected="false" data-view="flow">Flow</button>
+    <button role="tab" aria-selected="false" data-view="cost">Cost</button>
     <button role="tab" aria-selected="false" data-view="context">Context</button>
   </nav>
   <span class="spacer"></span>
@@ -195,6 +209,7 @@ dialog h2 { margin: 0 0 12px; font-size: 17px; }
     <div class="field"><span>Size</span>
       <div class="seg">
         <label><input type="radio" name="type" value="fix">Fix<small>bug / small change</small></label>
+        <label><input type="radio" name="type" value="change">Change<small>several files, no new UX</small></label>
         <label><input type="radio" name="type" value="feature" checked>Feature<small>full pipeline</small></label>
         <label><input type="radio" name="type" value="epic">Epic<small>split later</small></label>
       </div>
@@ -207,11 +222,12 @@ dialog h2 { margin: 0 0 12px; font-size: 17px; }
 
 <script>
 const TOKEN = '__BUILDLINE_TOKEN__';
+const SKIPS = { fix: ['spec', 'design', 'plan'], change: ['design'] };
 const COLUMNS = [
   ['spec', 'Spec', 'PM'], ['design', 'Design', 'designer · eng'], ['plan', 'Plan', 'eng'], ['build', 'Build', 'agent'],
   ['verify', 'Verify', 'agent'], ['review', 'Review', 'agent + human'], ['ship', 'Ship', 'eng'], ['done', 'Done', ''],
 ];
-let S = null, view = 'board', openId = null, drawerTab = 'spec', editing = false, ctxPath = null, ctxEditing = false;
+let S = null, before = {}, view = 'board', openId = null, drawerTab = 'spec', editing = false, ctxPath = null, ctxEditing = false;
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const me = () => { try { return localStorage.getItem('buildline.me') || ''; } catch { return ''; } };
@@ -260,13 +276,21 @@ function card(f) {
   const tasks = f.tasks || [], done = tasks.filter((t) => t.passes).length;
   const ap = Object.keys(f.approvals || {});
   return `<button class="card${f.live?.working ? ' is-working' : ''}" data-id="${esc(f.id)}">
-    <div class="top"><span class="id">${esc(f.id)}</span><span class="chip type-${esc(f.type)}">${esc(f.type)}</span></div>
+    <div class="top"><span class="id">${esc(f.id)}</span><span class="chip type-${esc(f.type)}">${esc(f.type)}</span>${spendChip(f)}</div>
     <div class="title">${esc(f.title)}</div>
     ${tasks.length ? `<div class="progress" title="${done}/${tasks.length} tasks passing"><i style="width:${(done / tasks.length) * 100}%"></i></div>` : ''}
     ${liveLine(f)}
     ${f.next?.text && f.status !== 'done' && !f.blocked ? `<div class="next">${f.next.who ? `<span class="who who-${esc(f.next.who)}">${esc(f.next.who)}</span>` : ''}${esc(f.next.text)}</div>` : ''}
     ${ap.length ? `<div class="approvals">${ap.map((a) => `<span class="chip" title="by ${esc(f.approvals[a].by)}">✓ ${esc(a)}</span>`).join('')}</div>` : ''}
   </button>`;
+}
+const money = (n) => `$${(Number(n) || 0).toFixed(2)}`;
+/** "$4.10 / $10.00": amber from 80% of the budget, red at the cap. Nothing for a feature that hasn't spent and has no budget. */
+function spendChip(f) {
+  const b = f.budget || {};
+  if (!b.spent && b.cap == null) return '';
+  const pct = b.cap ? ` (${Math.round(b.ratio * 100)}% of the budget)` : '';
+  return `<span class="chip spend${b.over ? ' over' : b.warn ? ' warn' : ''}" title="Spent${pct}${b.unpriced ? `; ${b.unpriced} tokens have no price` : ''}">${money(b.spent)}${b.cap != null ? ` / ${money(b.cap)}` : ''}</span>`;
 }
 const stationModel = (station) => { const m = S.config.models || {}; const v = m[station] ?? m.default; return v && v !== 'inherit' ? v : ''; };
 const ago = (ms) => (ms < 60e3 ? `${Math.max(1, Math.round(ms / 1000))}s` : ms < 3600e3 ? `${Math.floor(ms / 60e3)}m` : `${Math.floor(ms / 3600e3)}h${Math.floor(ms / 60e3) % 60 ? `${Math.floor(ms / 60e3) % 60}m` : ''}`);
@@ -330,6 +354,34 @@ function renderFlow() {
     <section><h2>Waiting on people</h2><p class="sub">${span(people)} of ${span(total)} on the line${total ? ` (${Math.round((people / total) * 100)}%)` : ''}. Estimated from history: approvals, blocked questions, the wait to merge.</p>${waitTable}</section>
   </div>`;
 }
+/** What the line has spent: totals, each feature against its budget, and where the money went. */
+function renderCost() {
+  const C = S.insights.spend;
+  const rows = S.features.filter((f) => f.budget && (f.budget.spent || f.budget.cap != null)).sort((a, b) => b.budget.ratio - a.budget.ratio || b.budget.spent - a.budget.spent);
+  const delta = (f) => { const d = f.budget.spent - (before[f.id] ?? f.budget.spent); return d > 0.005 ? `<span class="delta" title="since the dashboard last refreshed">+${money(d)}</span>` : ''; };
+  const meter = (b) => (b.cap ? `<div class="meter" title="${Math.round(b.ratio * 100)}% of ${money(b.cap)}"><i class="${b.over ? 'o' : b.warn ? 'w' : 'f'}" style="width:${Math.min(100, b.ratio * 100)}%"></i></div>` : '');
+  const table = rows.length ? `<table><thead><tr><th>Feature</th><th>Type</th><th>Station</th><th class="n">Spent</th><th class="n">Budget</th><th></th><th class="n">Tokens</th><th></th></tr></thead><tbody>${rows.map((f) => {
+    const b = f.budget, t = f.usage?.tokens || {};
+    return `<tr><td><button class="card-link" data-open="${esc(f.id)}" style="border:0;background:none;padding:0;text-align:left;color:inherit"><span style="font:12px var(--mono);color:var(--ink-3)">${esc(f.id)}</span> ${esc(f.title)}</button></td><td><span class="chip type-${esc(f.type)}">${esc(f.type)}</span></td><td>${esc(f.status)}</td><td class="n">${money(b.spent)}</td><td class="n zero">${b.cap != null ? money(b.cap) : '—'}</td><td style="width:18%">${meter(b)}</td><td class="n zero">${((t.input || 0) + (t.output || 0)).toLocaleString()}</td><td>${delta(f)}</td></tr>`;
+  }).join('')}</tbody></table>` : '<p class="empty">Nothing spent yet. Spend is recorded at the end of each agent turn (Claude Code, Cursor), after headless runs (Codex, Gemini), or with <code>feature.mjs usage</code>.</p>';
+  const split = (title, bucket) => {
+    const list = Object.entries(bucket).sort((a, b) => b[1].usd - a[1].usd || b[1].tokens - a[1].tokens);
+    const max = Math.max(0.0001, ...list.map(([, v]) => v.usd));
+    return `<section><h2>${title}</h2>${list.length ? `<table><tbody>${list.map(([k, v]) => `<tr><td style="width:10em">${esc(k)}</td><td><div class="bar" style="width:${(v.usd / max) * 100}%"></div></td><td class="n" style="width:6em">${money(v.usd)}</td><td class="n zero" style="width:8em">${v.tokens.toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">—</p>'}</section>`;
+  };
+  const budgets = S.config.budgets || {};
+  const caps = Object.keys(budgets).length ? Object.entries(budgets).map(([k, v]) => `${esc(k)} ${money(v)}`).join(' · ') : 'none set (<code>budgets</code> in buildline.json)';
+  return `<div class="flow cost">
+    <div class="tiles">
+      <div class="tile"><small>Spent</small><b>${money(C.usd)}</b><small>${C.tokens.toLocaleString()} tokens${C.unpriced ? ` · ${C.unpriced.toLocaleString()} unpriced` : ''}</small></div>
+      <div class="tile"><small>Budgeted (open and shipped)</small><b>${money(C.budgeted)}</b><small>per type: ${caps}</small></div>
+      <div class="tile"><small>Over budget</small><b style="color:${C.over.length ? 'var(--red)' : 'inherit'}">${C.over.length}</b><small>${C.over.length ? `blocked until approved: ${C.over.map(esc).join(', ')}` : 'none blocked'}</small></div>
+      <div class="tile"><small>Near the cap (80%+)</small><b>${C.warn.length}</b><small>${C.warn.map(esc).join(', ') || '—'}</small></div>
+    </div>
+    <section><h2>By feature</h2><p class="sub">Spend against each feature's budget. Over the cap, a feature is blocked until someone approves more.</p>${table}</section>
+    <div class="splits">${split('By station', C.byStation)}${split('By model', C.byModel)}${split('By type', C.byType)}</div>
+  </div>`;
+}
 async function renderContext() {
   ctxPath ??= S.context[0]?.path;
   const list = S.context.map((c) => `<button aria-selected="${c.path === ctxPath}" data-ctx="${esc(c.path)}"><span>${esc(c.name)}</span>${c.todo ? '<span class="chip accent">todo</span>' : ''}</button>`).join('');
@@ -351,7 +403,7 @@ async function render() {
   $('#soundBtn').setAttribute('aria-pressed', on);
   $('#soundBtn').title = on ? 'Chimes when a feature needs you or ships. Click to mute.' : 'Click to chime when a feature needs you or ships.';
   document.querySelectorAll('nav.tabs button').forEach((b) => b.setAttribute('aria-selected', b.dataset.view === view));
-  if (!(view === 'context' && ctxEditing && $('#ctxEditor'))) $('#main').innerHTML = view === 'board' ? renderBoard() : view === 'flow' ? renderFlow() : await renderContext();
+  if (!(view === 'context' && ctxEditing && $('#ctxEditor'))) $('#main').innerHTML = view === 'board' ? renderBoard() : view === 'flow' ? renderFlow() : view === 'cost' ? renderCost() : await renderContext();
   if (openId) await renderDrawer();
 }
 async function renderDrawer() {
@@ -370,24 +422,28 @@ async function renderDrawer() {
     const t = f.tasks || [];
     body = t.length ? `<ul class="tasks">${t.map((x) => `<li><span class="${x.passes ? 'ok' : 'todo'}">${x.passes ? '✓' : '○'}</span><div><strong>${esc(x.id)}</strong> ${esc(x.title)}<small>${x.covers ? 'covers ' + esc(x.covers.join(', ')) + ' · ' : ''}verify: ${esc(x.verify || '—')}</small>${x.notes ? `<small>${esc(x.notes)}</small>` : ''}</div></li>`).join('')}</ul>`
       : '<p class="empty">No tasks yet. The plan station writes them.</p>';
+  } else if (drawerTab === 'cost') {
+    const u = f.usage || {}, b = f.budget || {};
+    const list = (title, bucket) => Object.keys(bucket || {}).length ? `<h3>${title}</h3><table>${Object.entries(bucket).sort((x, y) => y[1].usd - x[1].usd).map(([k, v]) => `<tr><td>${esc(k)}</td><td style="text-align:right">${money(v.usd)}</td><td style="text-align:right;color:var(--ink-3)">${v.tokens.toLocaleString()} tokens</td></tr>`).join('')}</table>` : '';
+    body = `<div class="md"><p><strong>${money(b.spent)}</strong>${b.cap != null ? ` of ${money(b.cap)} (${Math.round(b.ratio * 100)}%)${f.approvals?.budget ? `, raised by ${esc(f.approvals.budget.by)}` : ''}` : ' · no budget for this type'}${b.unpriced ? ` · ${b.unpriced.toLocaleString()} tokens with no price (add the model to <code>pricing</code> in buildline.json)` : ''}</p>${list('By station', u.byStation)}${list('By model', u.byModel)}${!u.byModel ? '<p class="empty">Nothing recorded yet.</p>' : ''}</div>`;
   } else {
     body = `<ul class="history">${(f.history || []).slice().reverse().map((h) => `<li><time>${esc((h.at || '').slice(0, 16).replace('T', ' '))}</time><strong>${esc(h.station)}</strong> · ${esc(h.note)}</li>`).join('')}</ul>`;
   }
-  const appr = ['spec', 'design', 'plan', ...(f.awaiting === 'sensitive' || f.approvals?.sensitive ? ['sensitive'] : [])].map((s) => f.approvals?.[s] && !(s === 'sensitive' && f.awaiting === 'sensitive')
+  const appr = [...['spec', 'design', 'plan'].filter((s) => !(SKIPS[f.type] || []).includes(s)), ...['sensitive', 'budget'].filter((s) => f.awaiting === s || f.approvals?.[s])].map((s) => f.approvals?.[s] && f.awaiting !== s
     ? `<span class="chip" title="${esc(f.approvals[s].at)}">✓ ${s} · ${esc(f.approvals[s].by)}</span>`
-    : `<button class="btn small" onclick="approveStage('${s}')">Approve ${s === 'sensitive' ? 'sensitive paths' : s}</button>`).join('');
+    : `<button class="btn small" onclick="approveStage('${s}')">Approve ${s === 'sensitive' ? 'sensitive paths' : s === 'budget' ? 'more budget' : s}</button>`).join('');
   const isDropped = f.status === 'dropped';
   const dr = f.dropped || {};
   const station = isDropped
     ? `<label>Reopen at <select id="reopenSel"><option value="">—</option>${COLUMNS.filter(([k]) => k !== 'done').map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>`
     : `<label>Station <select id="moveSel">${COLUMNS.map(([k, l]) => `<option value="${k}" ${k === f.status ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
   d.innerHTML = `
-    <header><div style="min-width:0;flex:1"><div class="top" style="display:flex;gap:6px;align-items:center"><span class="id" style="font:12px var(--mono);color:var(--ink-3)">${esc(f.id)}</span><span class="chip type-${esc(f.type)}">${esc(f.type)}</span><span class="chip">${esc(f.status)}</span>${f.owner ? `<span class="chip">👤 ${esc(f.owner)}</span>` : ''}</div><h1>${esc(f.title)}</h1></div><button class="btn" onclick="closeDrawer()" aria-label="Close">✕</button></header>
+    <header><div style="min-width:0;flex:1"><div class="top" style="display:flex;gap:6px;align-items:center"><span class="id" style="font:12px var(--mono);color:var(--ink-3)">${esc(f.id)}</span><span class="chip type-${esc(f.type)}">${esc(f.type)}</span><span class="chip">${esc(f.status)}</span>${f.owner ? `<span class="chip">👤 ${esc(f.owner)}</span>` : ''}${spendChip(f)}</div><h1>${esc(f.title)}</h1></div><button class="btn" onclick="closeDrawer()" aria-label="Close">✕</button></header>
     <div class="actions">${isDropped ? '' : appr}<span class="spacer"></span>${station}</div>
     ${isDropped ? `<div class="dropped-note"><b>Dropped</b>${dr.by ? ` by ${esc(dr.by)}` : ''}${dr.at ? ` on ${esc(dr.at.slice(0, 10))}` : ''}: ${esc(dr.reason || 'no reason recorded')}${dr.branch ? `<br>Unshipped work: <code>${esc(dr.branch)}</code>` : ''}</div>` : ''}
     ${f.waits && (f.waits.people >= 60e3 || f.returns) ? `<div class="waited">${f.waits.people >= 60e3 ? `Waited on people <b>${span(f.waits.people)}</b> of ${span(f.waits.total)} on the line.` : ''}${f.returns ? ` Sent back ${f.returns}×${Object.keys(f.metrics.causes || {}).length ? ` (${Object.entries(f.metrics.causes).map(([k, n]) => `${esc(k)} ${n}`).join(', ')})` : ''}.` : ''}</div>` : ''}
     ${!isDropped && f.next?.cmd ? `<div class="actions"><label>Next</label><span>${esc(f.next.text)}</span><code class="cmd">${esc(f.next.cmd)}</code><button class="btn small" onclick="copy(${esc(JSON.stringify(f.next.cmd))})">Copy</button>${S.config.autonomy >= 3 && ['plan','build','verify','review'].includes(f.status) ? `<button class="btn small" onclick="copy(${esc(JSON.stringify(f.goal))})">Copy /goal</button>` : ''}</div>` : ''}
-    <nav class="tabs" style="margin:12px 20px 0;align-self:flex-start">${['spec', 'tasks', 'progress', 'history'].map((t) => `<button aria-selected="${t === drawerTab}" data-dtab="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</nav>
+    <nav class="tabs" style="margin:12px 20px 0;align-self:flex-start">${['spec', 'tasks', 'progress', 'history', 'cost'].map((t) => `<button aria-selected="${t === drawerTab}" data-dtab="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</nav>
     <div class="body">${body}</div>`;
   d.classList.add('open'); $('#backdrop').classList.add('open');
   if (isDropped) { $('#reopenSel').onchange = async (e) => { if (!e.target.value) return; await api(`/api/features/${f.id}/reopen`, { method: 'POST', body: JSON.stringify({ status: e.target.value, note: `from dashboard by ${me() || 'someone'}` }) }); toast(`Reopened at ${e.target.value}`); refresh(); }; return; }
@@ -469,6 +525,7 @@ async function refresh() {
   try {
     const next = await api('/api/state');
     const changed = JSON.stringify(next) !== JSON.stringify(S);
+    if (changed && S) before = Object.fromEntries(S.features.map((f) => [f.id, f.budget?.spent || 0]));
     S = next; listen(); if (changed) await render();
   } catch (e) { toast('Dashboard lost connection: is `buildline ui` still running?'); }
 }

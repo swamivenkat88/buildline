@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { reviewConfig, globToRegex, planScope, inScope } from './feature.mjs';
+import { reviewConfig, globToRegex, planScope, inScope, budgetOf, recordUsage } from './feature.mjs';
 
 const root = process.env.CLAUDE_PROJECT_DIR || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const featuresDir = path.join(root, '.buildline', 'features');
@@ -79,6 +79,7 @@ function guard(input) {
     deny(`buildline guard: don't write feature.json from the shell. ${viaScript}`);
   }
   lockedTests(tool, ti, file);
+  overBudget(tool, ti, input.session_id);
   outsidePlan(tool, file, input.session_id);
   if (!file || !file.startsWith(featuresDir + path.sep) || path.basename(file) !== 'spec.md') return;
 
@@ -138,6 +139,27 @@ function lockedTests(tool, ti, file) {
       if (rel) deny(why(rel));
     }
   }
+}
+
+/**
+ * A feature over its budget is blocked until a person approves more. Until then the
+ * session working on it can't edit files or start subagents; it can still read, run
+ * commands and use feature.mjs to block and ask.
+ */
+function overBudget(tool, ti, sessionId) {
+  if (!['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Agent', 'Task'].includes(tool)) return;
+  const file = ti.file_path ? path.relative(root, path.resolve(root, ti.file_path)).split(path.sep).join('/') : '';
+  if (file.startsWith('.buildline/')) return;
+  const mine = readJson(path.join(sessionsDir, `${String(sessionId || '').replace(/[^\w-]/g, '')}.json`))?.feature;
+  const feature = mine && features().find((f) => f.data.id === mine);
+  if (!feature || ['done', 'dropped'].includes(feature.data.status)) return;
+  const config = readJson(path.join(root, '.buildline', 'buildline.json')) || {};
+  const b = budgetOf(feature.data, config);
+  if (!b.over) return;
+  deny(
+    `buildline guard: ${feature.data.id} has spent $${b.spent.toFixed(2)} of its $${b.cap.toFixed(2)} budget. Stop and ask the person: "Approve more budget for ${feature.data.id}?". ` +
+      `If they say yes, record it with node .buildline/bin/feature.mjs approve ${feature.data.id} budget --by "<their name>" [--usd <new cap>].`,
+  );
 }
 
 /**
@@ -300,6 +322,77 @@ function heartbeat(input, event) {
   }
 }
 
+// ---- spend -----------------------------------------------------------------------
+// Claude Code keeps a running cost for the session in its transcript (a "cost-state"
+// line: totalCostUSD and per-model tokens, subagents included). At the end of each turn
+// the new spend since the last look is booked to the session's feature, at its station.
+// The last look is kept in the session file, so nothing new is written to the repo.
+
+/** The newest cost-state in a transcript, reading only its tail when that's enough. */
+function lastCostState(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    for (const span of [256 * 1024, size]) {
+      const len = Math.min(span, size);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      const lines = buf.toString('utf8').split('\n');
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].includes('"cost-state"')) continue;
+        try {
+          const o = JSON.parse(lines[i]);
+          if (o.type === 'cost-state' && o.modelUsage) return o;
+        } catch {}
+      }
+      if (len === size) break;
+    }
+  } catch {
+  } finally {
+    if (fd != null) fs.closeSync(fd);
+  }
+  return null;
+}
+
+/** Per-model spend between two cost-states: [{ model, usd, input, output, cacheRead, cacheWrite }]. */
+function costDelta(prev, cur) {
+  // A new process (startTime changed) or a total that went down starts counting from zero.
+  const fresh = !prev || (prev.startTime && cur.startTime && prev.startTime !== cur.startTime);
+  const rows = [];
+  for (const [model, u] of Object.entries(cur.modelUsage || {})) {
+    const p = (!fresh && prev.modelUsage?.[model]) || {};
+    const d = (k) => Math.max(0, (Number(u[k]) || 0) - (Number(p[k]) || 0));
+    const reset = (Number(u.costUSD) || 0) < (Number(p.costUSD) || 0);
+    const pick = (k) => (reset ? Number(u[k]) || 0 : d(k));
+    const row = { model, usd: pick('costUSD'), input: pick('inputTokens'), output: pick('outputTokens'), cacheRead: pick('cacheReadInputTokens'), cacheWrite: pick('cacheCreationInputTokens') };
+    if (row.usd > 0 || row.input || row.output) rows.push(row);
+  }
+  return rows;
+}
+
+function bookSpend(input) {
+  const id = String(input.session_id || '').replace(/[^\w-]/g, '');
+  const transcript = input.transcript_path;
+  if (!id || !transcript) return;
+  const cur = lastCostState(transcript);
+  if (!cur) return;
+  const file = path.join(sessionsDir, `${id}.json`);
+  const session = readJson(file);
+  if (!session) return;
+  const prev = session.cost || null;
+  const rows = costDelta(prev, cur);
+  // Always move the baseline on, so spend from before the session picked a feature isn't booked to it later.
+  session.cost = { startTime: cur.startTime || null, modelUsage: cur.modelUsage };
+  fs.writeFileSync(file, JSON.stringify(session, null, 2) + '\n');
+  if (!rows.length || !session.feature || isDone(session.feature)) return;
+  for (const row of rows) {
+    const { crossed, data } = recordUsage(root, session.feature, row);
+    // Say it in the session, so the agent stops and asks.
+    if (crossed === 'over') process.stderr.write(`buildline: ${data.id} is over budget (${data.blocked}). Stop work on it and ask the person to approve more.\n`);
+  }
+}
+
 let raw = '';
 process.stdin.on('data', (c) => (raw += c));
 process.stdin.on('end', () => {
@@ -308,13 +401,15 @@ process.stdin.on('end', () => {
     input = raw ? JSON.parse(raw) : {};
   } catch {}
   try {
+    // Spend is booked before the heartbeat ends a session (it removes the session file) and after a stop.
+    if (mode === 'session-end') bookSpend(input);
     if (mode === 'session-start') sessionStart(), heartbeat(input, 'start');
     else if (mode === 'guard') guard(input);
     else if (mode === 'pre') heartbeat(input, 'tool'), guard(input);
     else if (mode === 'prompt') heartbeat(input, 'prompt');
     else if (mode === 'post') heartbeat(input, 'post');
     else if (mode === 'notify') heartbeat(input, 'notify');
-    else if (mode === 'stop') heartbeat(input, 'stop');
+    else if (mode === 'stop') heartbeat(input, 'stop'), bookSpend(input);
     else if (mode === 'session-end') heartbeat(input, 'end');
   } catch (err) {
     // A broken hook must never break the session.

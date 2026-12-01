@@ -1,7 +1,8 @@
 // What the line's history says about the line: where work flows back, why, and how
 // long features wait on people. Pure functions over feature data, shared by
 // `buildline insights`, `status`, `watch` and the dashboard. Nothing here writes.
-import { STATIONS, DROPPED, CAUSES, isReturn } from './features.js';
+import { STATIONS, DROPPED, CAUSES, isReturn, SKIPS, budgetOf } from './features.js';
+const startOf = (f) => STATIONS.find((s) => s !== 'new' && !(SKIPS[f.type] || []).includes(s));
 
 export const TRACK = ['spec', 'design', 'plan', 'build', 'verify', 'review', 'ship'];
 const APPROVED = /^(spec|design|plan|sensitive) approved by/;
@@ -15,7 +16,7 @@ const ms = (iso) => new Date(iso).getTime();
  */
 export function transitions(feature) {
   const out = [];
-  let cur = feature.type === 'fix' ? 'build' : 'spec'; // where create() puts a feature
+  let cur = startOf(feature); // where create() puts a feature
   for (const h of feature.history || []) {
     const to = h.station;
     if (h.from) {
@@ -40,7 +41,7 @@ export function flow(features) {
   const rows = Object.fromEntries(TRACK.map((s) => [s, { station: s, entered: 0, forward: 0, back: 0, backTo: {}, returned: 0 }]));
   for (const f of features) {
     // A feature starts at its first station without a history entry for it.
-    const first = rows[f.type === 'fix' ? 'build' : 'spec'];
+    const first = rows[startOf(f)];
     if (first) first.entered++;
     for (const t of transitions(f)) {
       if (rows[t.to] && t.from !== DROPPED) rows[t.to].entered++;
@@ -127,6 +128,35 @@ export function waits(feature, { at = Date.now(), waitingNow = false } = {}) {
     people: sum(Object.values(parts).flat()),
     parts: Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, sum(v)])),
   };
+}
+
+/**
+ * What the line has spent, from each feature's usage: totals, by station, model and
+ * type, and the features at or near their budget. Unpriced tokens are counted apart.
+ */
+export function spend(features, config) {
+  const add = (bucket, key, usd, tokens) => {
+    const b = (bucket[key] ??= { usd: 0, tokens: 0 });
+    b.usd += usd;
+    b.tokens += tokens;
+  };
+  const out = { usd: 0, tokens: 0, unpriced: 0, budgeted: 0, byStation: {}, byModel: {}, byType: {}, over: [], warn: [] };
+  for (const f of features) {
+    const u = f.usage || {};
+    const b = budgetOf(f, config);
+    if (b.cap != null && f.status !== DROPPED) out.budgeted += b.cap;
+    if (b.over && !['done', DROPPED].includes(f.status)) out.over.push(f.id);
+    else if (b.warn && !['done', DROPPED].includes(f.status)) out.warn.push(f.id);
+    if (!u.usd && !u.tokens) continue;
+    const tokens = (u.tokens?.input || 0) + (u.tokens?.output || 0);
+    out.usd += u.usd || 0;
+    out.tokens += tokens;
+    out.unpriced += u.unpriced || 0;
+    add(out.byType, f.type, u.usd || 0, tokens);
+    for (const [k, v] of Object.entries(u.byStation || {})) add(out.byStation, k, v.usd, v.tokens);
+    for (const [k, v] of Object.entries(u.byModel || {})) add(out.byModel, k, v.usd, v.tokens);
+  }
+  return out;
 }
 
 /** How many times verify or review sent this feature back: recorded causes, or older rework counts. */

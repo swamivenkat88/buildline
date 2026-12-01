@@ -16,7 +16,7 @@ ${pc.bold('Commands')}
   ${pc.cyan('init')}                     install the factory into this project
   ${pc.cyan('status')}                   show features, stations and what's next
   ${pc.cyan('new')} "<title>"            open a feature  ${pc.dim('--type fix|feature|epic  --owner <name>  --parent <id>')}
-  ${pc.cyan('approve')} <id> <stage>     record a human approval (spec | design | plan | sensitive)  ${pc.dim('--by <name>')}
+  ${pc.cyan('approve')} <id> <stage>     record a human approval (spec | design | plan | sensitive | budget)  ${pc.dim('--by <name>  --usd <new cap>')}
   ${pc.cyan('move')} <id> <station>      move a feature to a station  ${pc.dim('--note "<why>"  --cause spec|design|plan|process|code')}
   ${pc.cyan('drop')} <id> "<why>"         record that a feature won't ship  ${pc.dim('--by <name>  --branch <name>')}
   ${pc.cyan('reopen')} <id> <station>    put a dropped feature back on the line  ${pc.dim('--note "<why>"')}
@@ -75,6 +75,7 @@ const { values: opts, positionals } = parseArgs({
     cause: { type: 'string' },
     branch: { type: 'string' },
     port: { type: 'string' },
+    usd: { type: 'string' },
     'no-open': { type: 'boolean' },
     headless: { type: 'boolean' },
     print: { type: 'boolean' },
@@ -106,7 +107,7 @@ async function main() {
     case 'new':
       return cli.newFeature(root, rest.join(' ') || null, o);
     case 'approve':
-      if (rest.length < 2) throw new Error('Usage: buildline approve <id> <spec|design|plan|sensitive>');
+      if (rest.length < 2) throw new Error('Usage: buildline approve <id> <spec|design|plan|sensitive|budget>');
       return cli.approveFeature(root, rest[0], rest[1], o);
     case 'move':
       if (rest.length < 2) throw new Error('Usage: buildline move <id> <station>');

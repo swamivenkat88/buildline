@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import pc from 'picocolors';
-import { listFeatures, nextAction, approveAndAdvance, readSessions, readActivity, liveState, attention, newAttention, isResolved, DROPPED } from './features.js';
+import { listFeatures, nextAction, approveAndAdvance, readSessions, readActivity, liveState, attention, newAttention, isResolved, DROPPED, SKIPS } from './features.js';
 import { chime, soundOn } from './sound.js';
 import { flow, causes, waits, waitingOnPeople, span, returnsOf } from './insights.js';
 import { modelFor, describeModel } from './models.js';
@@ -215,7 +215,7 @@ function sparkline(events, bins = 12, hours = 24) {
 function drawTrack(line, x, f, seg, t) {
   const cur = stationIndex(f.status);
   const who = WHO[f.next.who];
-  const skipped = (i) => f.type === 'fix' && i < 3 && cur >= 3;
+  const skipped = (i) => (SKIPS[f.type] || []).includes(TRACK[i]) && cur > i;
   // The comet only runs while a session is actually working on this feature.
   const working = f.live?.working && !f.blocked && !f.live.waiting;
   const background = f.live?.background?.length && !f.blocked && !f.live.waiting;

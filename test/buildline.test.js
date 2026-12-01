@@ -812,3 +812,123 @@ test('fresh-eyes reviews: paraphrase, simplicity check, findings rules, drift st
   assert.match(agents, /didn't review/);
   for (const st of ['verify', 'review']) assert.match(read(root, `.buildline/stations/${st}.md`), /not run/);
 });
+
+const setConfig = (root, patch) => {
+  const cfg = JSON.parse(read(root, '.buildline/buildline.json'));
+  fs.writeFileSync(path.join(root, '.buildline/buildline.json'), JSON.stringify({ ...cfg, ...patch }, null, 2));
+};
+
+test('types: a change skips design, and re-sizing sends work back to the station it skipped', async () => {
+  const root = tmp();
+  install(root, { autonomy: 2 });
+  assert.match(script(root, 'new', 'Rename copy', '--type', 'change').stdout, /status spec/);
+  const denied = script(root, 'move', '1', 'design');
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /doesn't go through design.*type 001 feature/);
+  // Approving the spec moves a change straight on to plan.
+  const { approveAndAdvance, findFeature: find } = await import('../src/features.js');
+  write(root, `.buildline/features/${fs.readdirSync(path.join(root, '.buildline/features')).find((d) => d.startsWith('001'))}/spec.md`, '# x\n\n## Acceptance\n\n- A1: works\n');
+  assert.equal(approveAndAdvance(root, find(root, '1'), 'Ana', { autonomy: 2 }).movedTo, 'plan');
+  assert.equal(nextAction(find(root, '1'), 2).cmd, '/buildline-plan 001');
+  // A change going up to a feature goes back to design, which it skipped.
+  assert.equal(script(root, 'type', '1', 'feature', '--note', 'needs a new screen').status, 0);
+  assert.deepEqual([featureJson(root, '001').type, featureJson(root, '001').status], ['feature', 'design']);
+  // A fix going up to a change starts again at spec.
+  script(root, 'new', 'Typo', '--type', 'fix');
+  script(root, 'type', '2', 'change');
+  assert.deepEqual([featureJson(root, '002').type, featureJson(root, '002').status], ['change', 'spec']);
+  assert.match(featureJson(root, '002').history.at(-1).note, /Re-sized from fix to change/);
+});
+
+test('routing: a fix or change that touches full-route paths must be re-sized', () => {
+  const root = tmp();
+  const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: root, encoding: 'utf8' });
+  g('init', '-q', '-b', 'main');
+  install(root, { autonomy: 4 });
+  setConfig(root, { routing: { feature: ['src/auth/**'] } });
+  g('add', '.');
+  g('commit', '-qm', 'init');
+  script(root, 'new', 'Login bug', '--type', 'fix');
+  write(root, 'src/auth/login.js', 'x\n');
+  g('add', '.');
+  g('commit', '-qm', 'fix [001/T1]');
+  const denied = script(root, 'move', '1', 'verify');
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /touches src\/auth\/login\.js.*full feature route/);
+  assert.match(script(root, 'type', '1', 'change').stderr, /can't be a change/);
+  assert.equal(script(root, 'type', '1', 'feature').status, 0);
+  assert.equal(featureJson(root, '001').status, 'spec');
+});
+
+test('budgets: usage from any harness, a warning at 80%, a block at the cap until a person approves more', () => {
+  const root = tmp();
+  install(root, { autonomy: 4 });
+  setConfig(root, { budgets: { feature: 10 }, pricing: { 'gpt-5': { input: 1, output: 10 } } });
+  script(root, 'new', 'Saved carts');
+  // Priced from config (Codex reports tokens only), reported in USD by the tool, and unpriced.
+  assert.match(script(root, 'usage', '1', '--model', 'gpt-5-codex', '--input', '1000000', '--output', '300000').stdout, /\$4\.00 of \$10\.00/);
+  const warn = script(root, 'usage', '1', '--model', 'claude-opus-5-5', '--input', '10', '--output', '10', '--usd', '4.5');
+  assert.match(warn.stdout, /85% of the budget/);
+  script(root, 'usage', '1', '--model', 'local-llama', '--input', '900', '--output', '100');
+  let d = featureJson(root, '001');
+  assert.equal(d.usage.usd, 8.5);
+  assert.equal(d.usage.unpriced, 1000);
+  assert.deepEqual(Object.keys(d.usage.byModel), ['gpt-5-codex', 'claude-opus-5-5', 'local-llama']);
+  assert.equal(d.usage.byStation.spec.usd, 8.5);
+  assert.ok(d.history.some((h) => /Budget: 85% used/.test(h.note)));
+  const over = script(root, 'usage', '1', '--usd', '2', '--model', 'claude-opus-5-5');
+  assert.match(over.stdout, /approve 001 budget/);
+  d = featureJson(root, '001');
+  assert.equal(d.awaiting, 'budget');
+  assert.match(d.blocked, /Over budget: spent \$10\.50 of \$10\.00/);
+  assert.equal(nextAction({ ...d, path: '' }, 4).cmd, 'buildline approve 001 budget');
+  const refused = script(root, 'move', '1', 'plan');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /spent \$10\.50 of its \$10\.00 budget/);
+  assert.equal(spawnSync(process.execPath, [bin, 'move', '1', 'plan', '-C', root], { encoding: 'utf8' }).status, 1);
+  // Approving raises the cap by another type budget and clears the block.
+  assert.match(script(root, 'approve', '1', 'budget', '--by', 'Ana').stdout, /plan|spec/);
+  d = featureJson(root, '001');
+  assert.equal(d.approvals.budget.usd, 20.5);
+  assert.equal(d.blocked, null);
+  assert.equal(script(root, 'move', '1', 'plan').status, 0);
+  script(root, 'approve', '1', 'budget', '--by', 'Ana', '--usd', '50');
+  assert.equal(featureJson(root, '001').approvals.budget.usd, 50);
+  const json = JSON.parse(spawnSync(process.execPath, [bin, 'insights', '--json', '-C', root], { encoding: 'utf8' }).stdout);
+  assert.equal(json.spend.usd, 10.5);
+  assert.equal(json.spend.byModel['claude-opus-5-5'].usd, 6.5);
+});
+
+test('hooks: Claude Code spend is booked per turn from the transcript, and edits stop at the cap', () => {
+  const root = tmp();
+  install(root, { autonomy: 4 });
+  setConfig(root, { budgets: { feature: 1 } });
+  script(root, 'new', 'Saved carts');
+  const transcript = path.join(root, 'transcript.jsonl');
+  const state = (usd, input) => JSON.stringify({ type: 'cost-state', startTime: 1, totalCostUSD: usd, modelUsage: { 'claude-opus-5-5': { inputTokens: input, outputTokens: 10, cacheReadInputTokens: 100, cacheCreationInputTokens: 5, costUSD: usd } } });
+  // Spend from before the session picked a feature isn't booked to it.
+  write(root, 'transcript.jsonl', state(0.2, 100) + '\n');
+  hook(root, 'prompt', { session_id: 's1', prompt: 'look around' });
+  hook(root, 'stop', { session_id: 's1', transcript_path: transcript });
+  assert.equal(featureJson(root, '001').usage, undefined);
+  hook(root, 'prompt', { session_id: 's1', prompt: '/buildline-spec 1' });
+  fs.appendFileSync(transcript, state(0.5, 400) + '\n');
+  hook(root, 'stop', { session_id: 's1', transcript_path: transcript });
+  let d = featureJson(root, '001');
+  assert.equal(d.usage.usd, 0.3);
+  assert.equal(d.usage.tokens.input, 300);
+  fs.appendFileSync(transcript, '{"type":"assistant","message":{"id":"m"}}\n' + state(1.4, 900) + '\n');
+  const stop = hook(root, 'stop', { session_id: 's1', transcript_path: transcript });
+  assert.match(stop.stderr, /over budget/);
+  d = featureJson(root, '001');
+  assert.equal(d.usage.usd, 1.2);
+  assert.equal(d.awaiting, 'budget');
+  const edit = hook(root, 'pre', { session_id: 's1', tool_name: 'Edit', tool_input: { file_path: path.join(root, 'src/a.js'), old_string: 'a', new_string: 'b' } });
+  assert.equal(edit.status, 2);
+  assert.match(edit.stderr, /approve 001 budget/);
+  assert.equal(hook(root, 'pre', { session_id: 's1', tool_name: 'Read', tool_input: { file_path: path.join(root, 'package.json') } }).status, 0);
+  // A new Claude Code process (new startTime) counts from zero.
+  fs.appendFileSync(transcript, JSON.stringify({ type: 'cost-state', startTime: 2, modelUsage: { 'claude-opus-5-5': { inputTokens: 50, outputTokens: 1, costUSD: 0.1 } } }) + '\n');
+  hook(root, 'session-end', { session_id: 's1', transcript_path: transcript });
+  assert.equal(featureJson(root, '001').usage.usd, 1.3);
+});
