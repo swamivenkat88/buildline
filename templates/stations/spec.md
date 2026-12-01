@@ -45,6 +45,6 @@ If `type` is `epic`, end by proposing 2–6 child features, each a thin, shippab
 ## 6. Approval and handoff
 
 - **Approval:** the spec needs human approval when autonomy ≤ 3. Show the critic's paraphrase ("here's how someone who wasn't in this conversation read it") and any findings still open, then ask: "Approve this spec?" Only when the person explicitly approves, record it: `node .buildline/bin/feature.mjs approve <id> spec --by "<their name>"`. Never record an approval on someone's behalf. They can also approve in `npx buildline ui` or `npx buildline watch`. Until then the feature stays at `spec` and the board shows it waiting on them.
-- Once approved (or at L4), move on: `node .buildline/bin/feature.mjs move <id> design --note "<one line>"`, or `plan` if the change has no UX or architecture decisions (say why). The script refuses the move while a required approval is missing.
+- Once approved (or at L4), move on: `node .buildline/bin/feature.mjs move <id> design --note "<one line>"`. A `change` goes to `plan` (it skips design). If a `feature` turns out to have no UX or architecture decisions, re-size it to `change` (`feature.mjs type <id> change --note "<why>"`) and move to `plan`; if a `change` turns out to need design, re-size it to `feature`. The script refuses the move while a required approval is missing.
 - Record what happened: `node .buildline/bin/feature.mjs log <id> "spec drafted, waiting for approval"` (or what changed).
 - Suggest the next command.

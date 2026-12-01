@@ -11,8 +11,9 @@ export const VERSION = JSON.parse(fs.readFileSync(path.join(templatesDir, '..', 
 
 export const AGENTS = {
   claude: { label: 'Claude Code', hint: 'skills, subagents, hooks' },
-  codex: { label: 'Codex CLI', hint: 'reads AGENTS.md' },
-  cursor: { label: 'Cursor', hint: '.cursor/rules' },
+  codex: { label: 'Codex CLI', hint: 'AGENTS.md, $buildline skills, hooks' },
+  cursor: { label: 'Cursor', hint: '.cursor/rules, /buildline skills, hooks' },
+  antigravity: { label: 'Antigravity', hint: 'AGENTS.md, /buildline skills, hooks' },
   gemini: { label: 'Gemini CLI', hint: 'GEMINI.md' },
   copilot: { label: 'GitHub Copilot', hint: 'reads AGENTS.md' },
 };
@@ -47,6 +48,8 @@ export function defaultGates(stack) {
   return order.filter((k) => stack.commands?.[k]).map((name) => ({ name, command: stack.commands[name], required: true }));
 }
 
+export const DEFAULT_BUDGETS = { fix: 5, change: 15, feature: 40 };
+
 export function makeConfig(stack, answers) {
   return {
     version: 1,
@@ -68,6 +71,8 @@ export function makeConfig(stack, answers) {
     gates: answers.gates || defaultGates(stack),
     models: answers.models || {},
     review: { maxRounds: DEFAULT_MAX_ROUNDS, sensitive: DEFAULT_SENSITIVE },
+    // USD a feature may spend before a person approves more. Edit freely; remove to turn budgets off.
+    budgets: answers.budgets || DEFAULT_BUDGETS,
   };
 }
 
@@ -134,6 +139,14 @@ export function buildEntries(root, config) {
     }
   }
   if (has('cursor')) add('.cursor/rules/buildline.mdc', read('cursor.mdc'));
+  // Codex, Cursor and Antigravity read skills from .agents/skills: the same stations as
+  // Claude Code's /buildline-* commands, as $buildline-build in Codex and /buildline-build elsewhere.
+  if (['codex', 'cursor', 'antigravity'].some(has)) {
+    for (const [name, station, description] of STATION_SKILLS) {
+      const front = ['---', `name: ${name}`, `description: ${JSON.stringify(description)}`, '---'].join('\n');
+      add(`.agents/skills/${name}/SKILL.md`, `${front}\n\nRead \`.buildline/stations/${station}.md\` now and follow it step by step. It is the single source of truth for this station, shared with every agent in the project; the rules are in AGENTS.md › Software factory.\n\nWhatever the person typed after the command (a feature id, an idea) is the argument the playbook refers to.\n`);
+    }
+  }
   if (has('gemini')) entries.push({ path: 'GEMINI.md', mode: 'block', header: '# GEMINI.md', position: 'top', content: read('GEMINI.block.md') });
 
   add('.buildline/buildline.json', JSON.stringify(config, null, 2) + '\n', { userOwned: true });
@@ -227,6 +240,104 @@ export function unmergeSettings(root, manifest) {
   return Object.keys(settings).length ? JSON.stringify(settings, null, 2) + '\n' : '';
 }
 
+// ---- hooks for Cursor, Codex and Antigravity ---------------------------------
+// Each keeps hooks in its own JSON file. Ours are merged in next to the person's own,
+// found again by the hook script's path, and removed the same way.
+
+const HOST_HOOKS = {
+  cursor: {
+    file: '.cursor/hooks.json',
+    cmd: (mode) => `node .buildline/bin/hook.mjs ${mode} --host cursor`,
+    events: { beforeSubmitPrompt: 'prompt', preToolUse: 'pre', stop: 'stop', sessionEnd: 'session-end' },
+    merge(json, events) {
+      json.version ??= 1;
+      json.hooks ??= {};
+      for (const [event, cmd] of Object.entries(events)) json.hooks[event] = [...(json.hooks[event] || []).filter((h) => !h.command?.includes(HOOK_MARK)), { command: cmd, timeout: 10 }];
+    },
+    strip(json) {
+      for (const e of Object.keys(json.hooks || {})) {
+        json.hooks[e] = json.hooks[e].filter((h) => !h.command?.includes(HOOK_MARK));
+        if (!json.hooks[e].length) delete json.hooks[e];
+      }
+      if (json.hooks && !Object.keys(json.hooks).length) delete json.hooks;
+      if (Object.keys(json).length === 1 && json.version) delete json.version;
+    },
+  },
+  codex: {
+    file: '.codex/hooks.json',
+    cmd: (mode) => `node "$(git rev-parse --show-toplevel)/.buildline/bin/hook.mjs" ${mode} --host codex`,
+    events: { SessionStart: 'session-start', UserPromptSubmit: 'prompt', PreToolUse: 'pre', PostModelRequest: 'model', Stop: 'stop', SessionEnd: 'session-end' },
+    merge: (json, events) => claudeLike(json, events),
+    strip: (json) => stripClaudeLike(json),
+  },
+  antigravity: {
+    file: '.agents/hooks.json',
+    cmd: (mode) => `node .buildline/bin/hook.mjs ${mode} --host antigravity`,
+    events: { PreToolUse: 'pre', Stop: 'stop' },
+    merge(json, events) {
+      json.buildline = { enabled: true, ...Object.fromEntries(Object.entries(events).map(([e, cmd]) => [e, [{ matcher: '*', hooks: [{ type: 'command', command: cmd, timeout: 10 }] }]])) };
+    },
+    strip(json) {
+      delete json.buildline;
+    },
+  },
+};
+
+function claudeLike(json, events) {
+  json.hooks ??= {};
+  for (const [event, cmd] of Object.entries(events)) {
+    const groups = (json.hooks[event] || []).map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !h.command?.includes(HOOK_MARK)) })).filter((g) => g.hooks.length);
+    json.hooks[event] = [...groups, { ...(event === 'PreToolUse' ? { matcher: '*' } : {}), hooks: [{ type: 'command', command: cmd, timeout: 10 }] }];
+  }
+}
+function stripClaudeLike(json) {
+  for (const e of Object.keys(json.hooks || {})) {
+    json.hooks[e] = json.hooks[e].map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !h.command?.includes(HOOK_MARK)) })).filter((g) => g.hooks.length);
+    if (!json.hooks[e].length) delete json.hooks[e];
+  }
+  if (json.hooks && !Object.keys(json.hooks).length) delete json.hooks;
+}
+
+const readJsonFile = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
+
+/** Plans for each selected host's hook file: { rel, action, content, mode: 'hooks' } or { rel, error }. */
+export function hostHookPlans(root, config) {
+  const out = [];
+  for (const [agent, h] of Object.entries(HOST_HOOKS)) {
+    if (!config.agents.includes(agent)) continue;
+    const file = path.join(root, h.file);
+    let json;
+    try {
+      json = readJsonFile(file);
+    } catch (err) {
+      out.push({ rel: h.file, error: `${h.file} is not valid JSON (${err.message}); left untouched.` });
+      continue;
+    }
+    const before = JSON.stringify(json);
+    h.merge(json, Object.fromEntries(Object.entries(h.events).map(([e, mode]) => [e, h.cmd(mode)])));
+    if (JSON.stringify(json) !== before) out.push({ rel: h.file, action: fs.existsSync(file) ? 'merge' : 'create', content: JSON.stringify(json, null, 2) + '\n', mode: 'hooks' });
+  }
+  return out;
+}
+
+/** What each host's hook file looks like with our hooks taken out: '' when nothing else is left. */
+function hostHookRemovals(root) {
+  const out = [];
+  for (const h of Object.values(HOST_HOOKS)) {
+    const file = path.join(root, h.file);
+    let json;
+    try {
+      json = readJsonFile(file);
+    } catch {
+      continue;
+    }
+    if (!fs.existsSync(file) || !JSON.stringify(json).includes(HOOK_MARK)) continue;
+    h.strip(json);
+    out.push({ rel: h.file, content: Object.keys(json).length ? JSON.stringify(json, null, 2) + '\n' : '' });
+  }
+  return out;
+}
+
 // ---- top level ---------------------------------------------------------------
 
 /** Plan an install/update. Nothing is written. */
@@ -241,11 +352,17 @@ export function plan(root, config, { force = false } = {}) {
       plans.push({ rel: '.claude/settings.json', action: fs.existsSync(path.join(root, '.claude/settings.json')) ? 'merge' : 'create', content: settings.content, mode: 'settings' });
     }
   }
-  return { manifest, plans, settings };
+  const hookErrors = [];
+  for (const h of hostHookPlans(root, config)) (h.error ? hookErrors.push(h.error) : plans.push(h));
+  return { manifest, plans, settings, hookErrors };
 }
 
 export function apply(root, { manifest, plans, settings }) {
-  applyPlan(root, manifest, plans.filter((p) => p.mode !== 'settings'));
+  applyPlan(root, manifest, plans.filter((p) => p.mode !== 'settings' && p.mode !== 'hooks'));
+  for (const h of plans.filter((p) => p.mode === 'hooks')) {
+    fs.mkdirSync(path.dirname(path.join(root, h.rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, h.rel), h.content);
+  }
   const s = plans.find((p) => p.mode === 'settings');
   if (s) {
     fs.mkdirSync(path.join(root, '.claude'), { recursive: true });
@@ -263,10 +380,14 @@ export function removePlan(root, config) {
   const entries = buildEntries(root, config);
   const plans = planRemove(root, manifest, entries);
   const settings = unmergeSettings(root, manifest);
-  return { manifest, plans, settings };
+  return { manifest, plans, settings, hooks: hostHookRemovals(root) };
 }
 
-export function applyRemove(root, { plans, settings }) {
+export function applyRemove(root, { plans, settings, hooks = [] }) {
+  for (const h of hooks) {
+    if (h.content) fs.writeFileSync(path.join(root, h.rel), h.content);
+    else fs.rmSync(path.join(root, h.rel), { force: true });
+  }
   for (const p of plans) {
     const abs = path.join(root, p.rel);
     if (p.action === 'delete') fs.rmSync(abs, { force: true });
@@ -279,7 +400,7 @@ export function applyRemove(root, { plans, settings }) {
   }
   fs.rmSync(path.join(root, '.buildline', 'manifest.json'), { force: true });
   // Remove now-empty directories we created, deepest first. Feature data is never deleted.
-  for (const d of ['.buildline/bin', '.buildline/stations', '.buildline/templates', '.cursor/rules', '.cursor', '.claude/agents', '.claude/skills', '.claude', '.github/workflows', '.github']) {
+  for (const d of ['.buildline/bin', '.buildline/stations', '.buildline/templates', '.agents/skills', '.agents', '.codex', '.cursor/rules', '.cursor', '.claude/agents', '.claude/skills', '.claude', '.github/workflows', '.github']) {
     const abs = path.join(root, d);
     try {
       if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {

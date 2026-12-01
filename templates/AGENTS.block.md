@@ -16,8 +16,11 @@ Route by size, never by habit:
 | Type | When | Stations |
 |---|---|---|
 | `fix` | Bug or small, well-understood change (≤ ~1 file, no new UX) | intake → build → verify → ship |
+| `change` | Several files, but no new UX and no architecture decision | intake → spec → plan → build → verify → review → ship |
 | `feature` | New behaviour, new UI, or touches several modules | all stations |
 | `epic` | Too big for one PR | intake → spec → split into features |
+
+A `fix` or `change` that touches paths needing the full route (`routing.feature` in `buildline.json`, by default `review.sensitive`) is refused at its next move; re-size it with `node .buildline/bin/feature.mjs type <id> feature --note "<why>"`. Re-sizing up sends it back to the first station it skipped. A station a type skips can't be entered; re-size instead.
 
 Each station has a playbook in `.buildline/stations/<station>.md`. Read the playbook before doing that station's work.
 
@@ -58,3 +61,4 @@ A task only gets `"passes": true` after the gates pass **and** its own verificat
     - **decline** it: it's minor. Note it and move on.
     Say which, in one line per finding, where the station's playbook records results. After fixing, re-run the same reviewer **once** to check the fixes; whatever is still open after that goes to the person as an open item, not into another round.
     **A reviewer that failed didn't review.** If a subagent errors, times out or returns nothing, try once more. If it fails again, record it as *not run* (`feature.mjs log <id> "<reviewer>: not run (<why>)"`) and treat the check as not done: a verification or review without its report never counts as a pass.
+12. **Stay inside the budget.** `budgets` in `buildline.json` caps what a feature may spend (USD, by type); `node .buildline/bin/feature.mjs usage <id>` shows spend and cap. Spend is recorded for you: by the Claude Code, Cursor and Codex hooks, and by `npx buildline step <station> <id> --headless` for Codex, Cursor, Antigravity and Gemini runs; if your harness records nothing and you know what a session cost, report it with `feature.mjs usage <id> --model <m> --input <n> --output <n> [--usd <x>]`. When a feature is over budget, `move` refuses and the feature is blocked: stop work on it, tell the person what it spent and what is left to do, and ask "Approve more budget?". Record it only on a yes: `node .buildline/bin/feature.mjs approve <id> budget --by "<their name>" [--usd <new cap>]`.

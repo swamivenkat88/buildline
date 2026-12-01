@@ -1,6 +1,7 @@
 // Per-station model routing. `models` in buildline.json maps a station (or
 // "default") to whatever the user picked: a Claude Code alias (opus, fable, …)
-// or full model id, or another CLI: "codex", "codex:<model>", "gemini", "gemini:<model>".
+// or full model id, or another CLI: "codex", "codex:<model>", "gemini", "gemini:<model>",
+// "cursor" (Cursor's cursor-agent CLI), "antigravity" (Antigravity's agy CLI).
 // Buildline never validates names against a list of its own: new models work the
 // day the underlying CLI accepts them. Picker choices are discovered at runtime.
 import { spawnSync } from 'node:child_process';
@@ -19,7 +20,11 @@ export const CLIS = {
   claude: { label: 'Claude Code', install: 'https://code.claude.com' },
   codex: { label: 'Codex CLI', install: 'npm i -g @openai/codex' },
   gemini: { label: 'Gemini CLI', install: 'npm i -g @google/gemini-cli' },
+  cursor: { label: 'Cursor CLI', install: 'curl https://cursor.com/install -fsS | bash', bin: 'cursor-agent' },
+  antigravity: { label: 'Antigravity CLI', install: 'https://antigravity.google', bin: 'agy' },
 };
+/** The command that runs a CLI. */
+export const binOf = (cli) => CLIS[cli]?.bin || cli;
 
 // The subagent each station leans on, so its model follows the station's.
 export const STATION_SUBAGENTS = {
@@ -104,7 +109,7 @@ export async function discoverModelOptions(config = {}) {
   for (const a of aliases.length ? aliases : ['opus', 'sonnet', 'haiku']) push({ value: a, label: a, hint: 'newest model in this family, follows Claude Code updates' });
   for (const m of await anthropicModels()) push({ value: m.id, label: m.id, hint: m.name });
   for (const v of Object.values(config.models || {})) push({ value: v, label: v, hint: 'already in your config' });
-  for (const cli of ['codex', 'gemini']) if (has(cli)) push({ value: cli, label: cli, hint: `${CLIS[cli].label}, its default model (or type ${cli}:<model>)` });
+  for (const cli of ['codex', 'gemini', 'cursor', 'antigravity']) if (has(binOf(cli))) push({ value: cli, label: cli, hint: `${CLIS[cli].label}, its default model (or type ${cli}:<model>)` });
   options.push({ value: '__other', label: 'Other…', hint: 'type any model name or id, e.g. claude-opus-5-5 or codex:gpt-5-codex' });
   return options;
 }
@@ -115,7 +120,7 @@ export async function discoverModelOptions(config = {}) {
  */
 export function checkModel(value, { cwd } = {}) {
   const m = parseModel(value);
-  if (m.cli !== 'claude') return has(m.cli) ? { ok: true, resolved: describeModel(m), note: 'installed, not called' } : { ok: false, error: `${CLIS[m.cli].label} not installed: ${CLIS[m.cli].install}` };
+  if (m.cli !== 'claude') return has(binOf(m.cli)) ? { ok: true, resolved: describeModel(m), note: 'installed, not called' } : { ok: false, error: `${CLIS[m.cli].label} not installed: ${CLIS[m.cli].install}` };
   if (!has('claude')) return { ok: false, error: 'Claude Code not installed' };
   const args = ['-p', 'Reply with OK.', '--output-format', 'json', '--max-turns', '1', ...(m.model ? ['--model', m.model] : [])];
   const res = spawnSync('claude', args, { cwd, encoding: 'utf8', timeout: 120000, shell: process.platform === 'win32' });
@@ -138,11 +143,60 @@ export function stationPrompt(cli, station, id) {
 }
 
 /** [command, args] that launches a CLI with a prompt, interactively or headless. */
-export function launchArgs({ cli, model }, prompt, { headless = false } = {}) {
+export function launchArgs({ cli, model }, prompt, { headless = false, json = false } = {}) {
   // Headless runs may edit files in the workspace (like Claude's acceptEdits), nothing more.
-  if (cli === 'codex') return ['codex', [...(headless ? ['exec', '--sandbox', 'workspace-write'] : []), ...(model ? ['-m', model] : []), prompt]];
-  if (cli === 'gemini') return ['gemini', [...(model ? ['-m', model] : []), ...(headless ? ['--approval-mode', 'auto_edit', '-p'] : ['-i']), prompt]];
+  // With `json`, they print machine-readable output so the run's token usage can be recorded.
+  if (cli === 'codex') return ['codex', [...(headless ? ['exec', ...(json ? ['--json'] : []), '--sandbox', 'workspace-write'] : []), ...(model ? ['-m', model] : []), prompt]];
+  if (cli === 'gemini') return ['gemini', [...(model ? ['-m', model] : []), ...(headless ? ['--approval-mode', 'auto_edit', ...(json ? ['--output-format', 'json'] : []), '-p'] : ['-i']), prompt]];
+  if (cli === 'cursor') return ['cursor-agent', [...(model ? ['-m', model] : []), ...(headless ? ['-p', '--force', ...(json ? ['--output-format', 'json'] : [])] : []), prompt]];
+  if (cli === 'antigravity') return ['agy', [...(model ? ['--model', model] : []), ...(headless ? ['-p', ...(json ? ['--output-format', 'json'] : [])] : []), prompt]];
   return ['claude', [...(model ? ['--model', model] : []), ...(headless ? ['-p', prompt, '--permission-mode', 'acceptEdits'] : [prompt])]];
+}
+
+const tok = (v) => Math.max(0, Number(v) || 0);
+
+/**
+ * The text and token usage from a headless run's JSON output, per CLI:
+ *   codex        JSONL events; turn.completed carries the thread's running total
+ *   cursor       { type: "result", result, usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } }
+ *   antigravity  { response, usage: { input_tokens, output_tokens, thinking_tokens, cache_read_tokens } }
+ *   gemini       { response, stats: { models: { <name>: { tokens: { prompt, candidates, cached, thoughts } } } } }
+ * Returns { text, rows: [{ model, input, output, cacheRead, cacheWrite }] }; rows is empty when nothing is reported.
+ */
+export function usageFromOutput(cli, stdout, model = null) {
+  const out = String(stdout || '');
+  try {
+    if (cli === 'codex') {
+      let total = null;
+      const said = [];
+      for (const line of out.split('\n')) {
+        if (!line.trim().startsWith('{')) continue;
+        const e = JSON.parse(line);
+        if (e.type === 'turn.completed' && e.usage) total = e.usage;
+        if (e.type === 'item.completed' && e.item?.type === 'agent_message' && e.item.text) said.push(e.item.text);
+      }
+      const cacheRead = tok(total?.cached_input_tokens);
+      const rows = total ? [{ model: model || 'codex', input: Math.max(0, tok(total.input_tokens) - cacheRead), output: tok(total.output_tokens), cacheRead, cacheWrite: 0 }] : [];
+      return { text: said.join('\n\n') || (total ? '' : out), rows };
+    }
+    const j = JSON.parse(out.trim().split('\n').filter((l) => l.trim().startsWith('{')).pop() || out);
+    if (cli === 'cursor') {
+      const u = j.usage || {};
+      return { text: j.result ?? '', rows: j.usage ? [{ model: model || j.model || 'cursor', input: tok(u.inputTokens), output: tok(u.outputTokens), cacheRead: tok(u.cacheReadTokens), cacheWrite: tok(u.cacheWriteTokens) }] : [] };
+    }
+    if (cli === 'antigravity') {
+      const u = j.usage || {};
+      return { text: j.response ?? '', rows: j.usage ? [{ model: model || 'antigravity', input: tok(u.input_tokens), output: tok(u.output_tokens) + tok(u.thinking_tokens), cacheRead: tok(u.cache_read_tokens), cacheWrite: 0 }] : [] };
+    }
+    if (cli === 'gemini') {
+      const rows = Object.entries(j.stats?.models || {}).map(([name, m]) => {
+        const t = m.tokens || {};
+        return { model: name, input: Math.max(0, tok(t.prompt) - tok(t.cached)), output: tok(t.candidates) + tok(t.thoughts), cacheRead: tok(t.cached), cacheWrite: 0 };
+      });
+      return { text: j.response ?? '', rows };
+    }
+  } catch {}
+  return { text: out, rows: [] };
 }
 
 /** CLIs a config needs installed, besides Claude Code. */

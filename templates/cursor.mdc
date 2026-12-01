@@ -8,4 +8,6 @@ This project uses a software factory. Follow the rules in `AGENTS.md` (section "
 To run a station, read its playbook in `.buildline/stations/` and follow it:
 intake (`new.md`), `spec.md`, `design.md`, `plan.md`, `build.md`, `verify.md`, `review.md`, `ship.md`, `autopilot.md`.
 
+If `node .buildline/bin/feature.mjs` says a feature is over budget, stop work on it and ask the person to approve more (AGENTS.md › Rules for agents › Stay inside the budget).
+
 When the user says "buildline" or "factory" or asks what to do next, follow `.buildline/stations/buildline.md`.

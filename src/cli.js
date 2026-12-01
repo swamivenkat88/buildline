@@ -6,7 +6,8 @@ import pc from 'picocolors';
 import { detect, describeStack } from './detect.js';
 import { AGENTS, AUTONOMY, VERSION, makeConfig, plan, apply, removePlan, applyRemove, defaultGates } from './install.js';
 import { loadManifest } from './files.js';
-import { PHASES, MODEL_STATIONS, CLIS, modelFor, parseModel, parseModelList, describeModel, discoverModelOptions, checkModel, stationPrompt, launchArgs, externalClis } from './models.js';
+import { PHASES, MODEL_STATIONS, CLIS, binOf, modelFor, parseModel, parseModelList, describeModel, discoverModelOptions, checkModel, stationPrompt, launchArgs, usageFromOutput, externalClis } from './models.js';
+import { recordUsage } from '../templates/bin/feature.mjs';
 import { listFeatures, findFeature, createFeature, approve, setStatus, nextAction, moveBlocker, sensitiveBlocker, dropFeature, reopenFeature, outcomes, epicSummary, epicNote, isResolved, readSessions, liveState, causeProblem, budgetBlocker, routeBlocker, budgetOf, DROPPED, STATIONS, TYPES } from './features.js';
 import { flow, causes, spend as spendOf, waits, waitingOnPeople, span, REMEDY } from './insights.js';
 import { chime } from './sound.js';
@@ -172,6 +173,7 @@ export async function init(root, opts) {
   const result = plan(root, config, { force: opts.force });
   const { lines } = summarisePlan(result.plans);
   if (result.settings?.error) p.log.warn(result.settings.error);
+  for (const e of result.hookErrors || []) p.log.warn(e);
   p.note(lines.join('\n') || 'Nothing to change.', 'Files');
 
   if (opts.dryRun) return p.outro('Dry run: nothing was written.');
@@ -212,6 +214,7 @@ export async function update(root, opts) {
   const result = plan(root, config, { force: opts.force });
   const { lines } = summarisePlan(result.plans);
   if (result.settings?.error) p.log.warn(result.settings.error);
+  for (const e of result.hookErrors || []) p.log.warn(e);
   p.note(lines.join('\n') || 'Everything is up to date.', `v${manifest.version || '?'} → v${VERSION}`);
   if (opts.dryRun) return p.outro('Dry run: nothing was written.');
   apply(root, result);
@@ -478,7 +481,7 @@ export function goalFor(f) {
 
 function launch(root, cmd, args) {
   if (!hasCommand(cmd)) {
-    const cli = CLIS[cmd] || { label: cmd, install: '' };
+    const cli = Object.values(CLIS).find((c) => (c.bin || '') === cmd) || CLIS[cmd] || { label: cmd, install: '' };
     throw new Error(`${cli.label} is not installed${cli.install ? ` (${cli.install})` : ''}. Install it, then run this again.`);
   }
   // npm installs CLIs as .cmd shims on Windows, which need a shell (and quoted args).
@@ -495,10 +498,34 @@ export async function step(root, station, ref, opts = {}) {
   const f = ref ? findFeature(root, ref) : null;
   if (ref && !f) throw new Error(`No feature matching "${ref}".`);
   const m = opts.model ? parseModel(opts.model) : modelFor(config, station);
-  const [cmd, args] = launchArgs(m, stationPrompt(m.cli, station, f?.id || ''), { headless: opts.headless });
+  // Headless runs on other CLIs print JSON, so what they spent is booked to the feature at this station.
+  // (Claude Code books its own through the hooks.)
+  const capture = Boolean(opts.headless && f && m.cli !== 'claude');
+  const [cmd, args] = launchArgs(m, stationPrompt(m.cli, station, f?.id || ''), { headless: opts.headless, json: capture });
   if (opts.print) return console.log([cmd, ...args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a))].join(' '));
+  if (f && budgetBlocker(f, config)) throw new Error(budgetBlocker(f, config).replace(/node \.buildline\/bin\/feature\.mjs approve/, 'npx buildline approve'));
   console.log(`${pc.yellow('▶')} ${station}${f ? ` ${pc.bold(f.id)} ${f.title}` : ''} ${pc.dim('on ' + describeModel(m))}`);
-  return launch(root, cmd, args);
+  if (!capture) return launch(root, cmd, args);
+  const { code, stdout } = await launchCapture(root, cmd, args);
+  const { text, rows } = usageFromOutput(m.cli, stdout, m.model);
+  if (text) console.log(text);
+  for (const row of rows) {
+    const { budget, crossed } = recordUsage(root, f.id, { ...row, station });
+    const cap = budget.cap != null ? ` of $${budget.cap.toFixed(2)}` : '';
+    console.log(pc.dim(`  spend: ${(row.input + row.output).toLocaleString()} tokens on ${row.model} · ${f.id} has spent $${budget.spent.toFixed(2)}${cap}`) + (crossed === 'over' ? pc.red(' · over budget: blocked until approved') : ''));
+  }
+  if (!rows.length) console.log(pc.dim(`  spend: ${CLIS[m.cli].label} reported no usage; record it with feature.mjs usage ${f.id} if you know it.`));
+  return code;
+}
+
+/** Run a CLI with stdout captured (stderr and stdin stay on the terminal). Resolves { code, stdout }. */
+function launchCapture(root, cmd, args) {
+  if (!hasCommand(cmd)) return launch(root, cmd, args);
+  const win = process.platform === 'win32';
+  const child = spawn(cmd, win ? args.map((x) => `"${x.replace(/"/g, '\\"')}"`) : args, { cwd: root, stdio: ['inherit', 'pipe', 'inherit'], shell: win });
+  let stdout = '';
+  child.stdout.on('data', (c) => (stdout += c));
+  return new Promise((resolve) => child.on('exit', (code) => resolve({ code: (process.exitCode = code ?? 0), stdout })));
 }
 
 /** One model, chosen from what's available right now or typed in. */
@@ -652,7 +679,7 @@ export function doctor(root) {
     if (config) {
       const routed = MODEL_STATIONS.map((s) => [s, modelFor(config, s)]).filter(([, m]) => m.model || m.cli !== 'claude');
       ok('Models', routed.length ? routed.map(([s, m]) => `${s}: ${describeModel(m)}`).join(', ') : 'session model everywhere');
-      for (const cli of externalClis(config)) hasCommand(cli) ? ok(CLIS[cli].label, 'installed') : fail(CLIS[cli].label, `routed to in models but not installed: ${CLIS[cli].install}`);
+      for (const cli of externalClis(config)) hasCommand(binOf(cli)) ? ok(CLIS[cli].label, 'installed') : fail(CLIS[cli].label, `routed to in models but not installed: ${CLIS[cli].install}`);
       config.gates?.length ? ok('Gates', config.gates.map((g) => g.name).join(', ')) : warn('Gates', 'none configured: agents cannot verify their work. Run /buildline-onboard or edit buildline.json');
       const r = plan(root, config);
       const modified = r.plans.filter((x) => x.action === 'skip-modified').map((x) => x.rel);

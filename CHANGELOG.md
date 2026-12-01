@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.14.0 · 2026-12-01
+Budgets, spend and routing by size, in every harness (fork: swamivenkat88/buildline):
+- **Spend per feature.** What each session spends is booked to the feature it works on, by station and model, in `feature.json → usage`. Claude Code: the transcript's own cost, subagents included. Cursor: tokens on the `stop` hook. Codex: `PostModelRequest` token usage. Antigravity, Cursor CLI, Codex and Gemini headless runs (`buildline step … --headless`): the CLI's JSON output. Anything else: `feature.mjs usage <id> --model … --input … --output … [--usd …]`. USD comes from the tool when it reports it, else from `pricing` in `buildline.json`; unpriced tokens are counted apart and flagged.
+- **Budgets per type.** `budgets` in `buildline.json` (USD; `init` writes fix 5, change 15, feature 40). At 80% the board, status and history warn; at the cap the feature is blocked, `move` refuses, and the Claude Code, Cursor, Codex and Antigravity hooks refuse edits and subagents until a person runs `approve <id> budget` (optionally `--usd <cap>`).
+- **Cost tab on the dashboard.** Totals, each feature against its budget with a Δ since the last refresh, and spend by station, model and type. Cards and the drawer show spend; the drawer has a Cost tab and an "Approve more budget" button. `status` shows spend per feature; `insights --json` has a `spend` section.
+- **`change` type.** Between fix and feature: spec → plan → build → verify → review → ship, no design station. A type can't enter a station it skips; `feature.mjs type <id> <type>` re-sizes it, sending it back to the first station it skipped.
+- **Full-route paths.** A fix or change whose plan or commits touch `routing.feature` globs (default: `review.sensitive`) is refused at its next move until it is re-sized to `feature`.
+- **Cursor, Codex and Antigravity hooks and skills.** `init --agents cursor,codex,antigravity` merges hooks into `.cursor/hooks.json`, `.codex/hooks.json` and `.agents/hooks.json` next to your own, and installs the station skills in `.agents/skills/` (`/buildline-build` in Cursor and Antigravity, `$buildline-build` in Codex). The acceptance lock, plan scope, locked tests and feature.json guards now run in all four.
+- **Cursor and Antigravity as station models:** `models set review cursor`, `models set plan antigravity:<model>`.
+
 ## 0.13.0 · 2026-11-11
 Review techniques from Google's [Elephant-Goldfish Model](https://github.com/google/elephant-goldfish-model) (Apache 2.0), fitted to the line:
 - **Builds stay inside the plan.** Each task lists the files it creates, changes or deletes (`task add … --files "a,b"`). While a feature is in build, the Claude Code hook refuses edits to any other file. If one really has to change, the agent adds it with a reason, `feature.mjs scope <id> add <path> --why "…"`, and review checks every addition against the diff. Plans without files aren't enforced; `review.planScope: false` turns it off.

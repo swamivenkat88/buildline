@@ -11,10 +11,10 @@ Global: `-C, --cwd <dir>` runs in another directory · `-h, --help` · `-v, --ve
 | *(none)* | Interactive menu: status, new feature, work on a feature, dashboard, gates, doctor, update. Offers setup if the factory isn't installed. | |
 | `init` | Detect stack, ask setup questions, preview files, install. | `-y/--yes`, `--agents claude,codex,cursor,gemini,copilot`, `--autonomy 1-4`, `--team developer,designer,pm`, `--models planning=fable,building=opus,…`, `--ci` / `--no-ci`, `--dry-run`, `--force` |
 | `status` (`st`) | Terminal board: station, task progress, who it's waiting on, next command. | `--json` |
-| `new "<title>"` | Open a feature. Prompts for anything missing. | `-t/--type fix\|feature\|epic`, `--owner <name>`, `--parent <id>` |
-| `approve <id> <stage>` | Record a human approval for `spec`, `design`, `plan`, or `sensitive` (a change to [sensitive paths](concepts.md#review), tied to the current commit). | `--by <name>` (defaults to `git config user.name`) |
+| `new "<title>"` | Open a feature. Prompts for anything missing. | `-t/--type fix\|change\|feature\|epic`, `--owner <name>`, `--parent <id>` |
+| `approve <id> <stage>` | Record a human approval for `spec`, `design`, `plan`, `sensitive` (a change to [sensitive paths](concepts.md#review), tied to the current commit) or `budget` (raises the feature's spending cap and clears the over-budget block). | `--by <name>` (defaults to `git config user.name`), `--usd <new cap>` for `budget` (default: what's spent plus another budget for its type) |
 | `move <id> <station>` | Move a feature to a station (`spec … done`). Sending work back from verify or review needs a cause: where the problem started. | `--note "<why>"`, `--cause spec\|design\|plan\|process\|code` |
-| `insights` | Where work flows back and from which station, the [root causes](concepts.md#returns-and-root-causes) recorded for it, and how long features waited on people. | `--json` |
+| `insights` | Spend (by station, model and type, features over or near budget), where work flows back and from which station, the [root causes](concepts.md#returns-and-root-causes) recorded for it, and how long features waited on people. | `--json` |
 | `drift` | Shipped features whose files later commits changed (and by which features), files that are gone, and how much code changed since each context file was updated. Candidates for [`/buildline-drift`](concepts.md#drift) to check; nothing here decides. Traces features by their tagged commits (`[004/T1]`). | `--json` |
 | `drop <id> "<why>"` | Record that a feature won't ship. Clears any blocker; the board, status and watch stop counting it. | `--by <name>`, `--branch <name>` |
 | `reopen <id> <station>` | Put a dropped feature back at a station. Approvals and tasks stay; gates still apply going forward. | `--note "<why>"` |
@@ -51,6 +51,10 @@ node .buildline/bin/feature.mjs task <id> add "<title>" --covers A1 --verify "�
 node .buildline/bin/feature.mjs task <id> T1 pass --note "what ran, what was seen"
 node .buildline/bin/feature.mjs block <id> "<question>"    /   unblock <id> --note "<answer>"
 node .buildline/bin/feature.mjs approve <id> spec --by "<name>"   # only on an explicit yes
+node .buildline/bin/feature.mjs approve <id> budget --by "<name>" [--usd 50]   # raise the cap
+node .buildline/bin/feature.mjs type <id> feature --note "needs design"   # re-size: fix | change | feature | epic
+node .buildline/bin/feature.mjs usage <id>                         # spend and budget, by station and model
+node .buildline/bin/feature.mjs usage <id> --model gpt-5 --input 120000 --output 8000 [--usd 0.23]   # report a session's spend
 node .buildline/bin/feature.mjs drop <id> "<why>" --by "<name>" --branch feat/038-api-times   # won't ship
 node .buildline/bin/feature.mjs reopen <id> build --note "…"     # back on the line
 ```

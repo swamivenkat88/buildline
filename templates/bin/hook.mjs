@@ -1,5 +1,10 @@
 #!/usr/bin/env node
-// Claude Code hooks for the factory. Managed by buildline.
+// Agent hooks for the factory: Claude Code, Cursor, Codex and Antigravity. Managed by buildline.
+//
+//   node .buildline/bin/hook.mjs <mode> [--host claude|cursor|codex|antigravity]
+//
+// Each harness sends its own payload and reads a denial its own way; normalize() maps
+// them onto one shape so every guard below works the same in all four.
 //
 //   session-start  prints a short factory briefing into the new session's context
 //   pre            before each tool call: the guards below, plus a session heartbeat
@@ -23,6 +28,8 @@ import { reviewConfig, globToRegex, planScope, inScope, budgetOf, recordUsage } 
 const root = process.env.CLAUDE_PROJECT_DIR || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const featuresDir = path.join(root, '.buildline', 'features');
 const mode = process.argv[2];
+const hostAt = process.argv.indexOf('--host');
+const host = hostAt > 0 ? process.argv[hostAt + 1] : 'claude';
 const sessionsDir = path.join(root, '.buildline', 'sessions');
 
 function readJson(file) {
@@ -62,10 +69,52 @@ const acceptance = (text) => {
   return m ? m[1].trim() : null;
 };
 
+// A denial each harness understands: Cursor and Antigravity read JSON on stdout, Claude Code and Codex exit 2 with the reason on stderr.
 const deny = (msg) => {
+  if (host === 'cursor') process.stdout.write(JSON.stringify({ permission: 'deny', user_message: msg, agent_message: msg }) + '\n');
+  if (host === 'antigravity') process.stdout.write(JSON.stringify({ decision: 'deny', reason: msg }) + '\n');
   process.stderr.write(msg + '\n');
   process.exit(2);
 };
+
+const SHELL = /^(bash|shell|run_command|run_terminal_cmd|terminal|exec_command|local_shell)$/i;
+const EDIT = /^(write|edit|multiedit|write_to_file|replace_file_content|multi_replace_file_content|search_replace|strreplace|edit_file|delete_file|apply_patch)$/i;
+
+/** Paths an apply_patch (Codex) touches. */
+const patchFiles = (v) => [...JSON.stringify(v ?? '').matchAll(/\*\*\* (?:Add|Update|Delete) File: ([^\\"]+)/g)].map((m) => m[1].trim());
+
+/**
+ * One payload shape for every harness: { session_id, prompt, tool_name, tool_input, files, transcript_path, model }.
+ * Tool names become Claude Code's (Bash, Read, Write, Edit) so the guards need no host checks.
+ */
+function normalize(input, from = host) {
+  if (from === 'claude') return input;
+  const out = { ...input };
+  let name = '';
+  let ti = {};
+  if (from === 'antigravity') {
+    name = String(input.toolCall?.name || '');
+    const a = input.toolCall?.args || {};
+    ti = { command: a.CommandLine ?? a.command, file_path: a.TargetFile ?? a.AbsolutePath ?? a.file_path ?? a.path };
+    Object.assign(out, { session_id: input.conversationId, transcript_path: input.transcriptPath, model: input.modelName });
+  } else {
+    name = String(input.tool_name || '');
+    const raw = input.tool_input || {};
+    ti = { ...raw, command: input.command ?? (Array.isArray(raw.command) ? raw.command.join(' ') : raw.command ?? raw.cmd), file_path: raw.file_path ?? raw.path ?? raw.target_file ?? raw.filePath };
+    if (from === 'cursor') Object.assign(out, { session_id: input.conversation_id ?? input.session_id, model: input.model_id || input.model });
+    if (from === 'cursor' && input.command != null && !name) name = 'Bash'; // beforeShellExecution
+  }
+  const files = /apply_patch/i.test(name) ? patchFiles(input.tool_input ?? input.toolCall) : [];
+  if (SHELL.test(name) || (from === 'codex' && name === 'Bash')) out.tool_name = 'Bash';
+  else if (/^(read|read_file|view_file)$/i.test(name)) out.tool_name = 'Read';
+  else if (/^(write|write_to_file)$/i.test(name)) out.tool_name = 'Write';
+  else if (EDIT.test(name)) out.tool_name = 'Edit';
+  else out.tool_name = name;
+  // Only Claude Code sends the edit itself; elsewhere an edit is known by its file alone.
+  out.tool_input = out.tool_name === 'Bash' ? { command: ti.command } : { file_path: ti.file_path || files[0] };
+  out.files = files.length > 1 ? files : [];
+  return out;
+}
 
 function guard(input) {
   const tool = input.tool_name;
@@ -95,11 +144,10 @@ function guard(input) {
   // An acceptance section still holding the template's TODO may be filled in (fixes start at build).
   const unfilled = /\bTODO\b/.test(acceptance(before) ?? 'TODO');
   if (!unfilled && acceptance(before) !== acceptance(after)) {
-    process.stderr.write(
+    deny(
       `buildline guard: "## Acceptance" in ${path.relative(root, file)} is locked while the feature is in "${feature.status}". ` +
-        'If a scenario is wrong, stop and ask the spec owner; they can change it at the spec station.\n',
+        'If a scenario is wrong, stop and ask the spec owner; they can change it at the spec station.',
     );
-    process.exit(2);
   }
 }
 
@@ -198,7 +246,7 @@ function featureRef(text) {
   const m =
     /\.buildline\/features\/(\d{3,})-/.exec(s) ||
     /feature\.mjs\s+(?:move|task|log|block|unblock|approve|show)\s+(\d{1,4})\b/.exec(s) ||
-    /\/buildline(?:-[a-z]+)?\s+(\d{1,4})\b/.exec(s) ||
+    /[/$]buildline(?:-[a-z]+)?\s+(\d{1,4})\b/.exec(s) ||
     /buildline\s+(?:step\s+[a-z]+|run|approve|move)\s+(\d{1,4})\b/.exec(s);
   return m ? m[1].padStart(3, '0') : null;
 }
@@ -294,7 +342,7 @@ function heartbeat(input, event) {
   const at = new Date().toISOString();
   const prev = readJson(file) || { id, startedAt: at };
   const prompt = input.prompt || '';
-  const station = /\/buildline-([a-z]+)/.exec(prompt)?.[1];
+  const station = /[/$]buildline-([a-z]+)/.exec(prompt)?.[1];
   const ti = input.tool_input || {};
   // A session stays on the feature it was started for; reading another feature's files doesn't move it,
   // recording progress on one does. It lets go once its feature is done or the conversation is cleared,
@@ -371,21 +419,9 @@ function costDelta(prev, cur) {
   return rows;
 }
 
-function bookSpend(input) {
-  const id = String(input.session_id || '').replace(/[^\w-]/g, '');
-  const transcript = input.transcript_path;
-  if (!id || !transcript) return;
-  const cur = lastCostState(transcript);
-  if (!cur) return;
-  const file = path.join(sessionsDir, `${id}.json`);
-  const session = readJson(file);
-  if (!session) return;
-  const prev = session.cost || null;
-  const rows = costDelta(prev, cur);
-  // Always move the baseline on, so spend from before the session picked a feature isn't booked to it later.
-  session.cost = { startTime: cur.startTime || null, modelUsage: cur.modelUsage };
-  fs.writeFileSync(file, JSON.stringify(session, null, 2) + '\n');
-  if (!rows.length || !session.feature || isDone(session.feature)) return;
+/** Book usage rows to the feature the session works on. Spend from a session with no feature isn't booked. */
+function bookRows(session, rows) {
+  if (!rows.length || !session?.feature || isDone(session.feature)) return;
   for (const row of rows) {
     const { crossed, data } = recordUsage(root, session.feature, row);
     // Say it in the session, so the agent stops and asks.
@@ -393,24 +429,69 @@ function bookSpend(input) {
   }
 }
 
+const sessionFile = (input) => {
+  const id = String(input.session_id || '').replace(/[^\w-]/g, '');
+  return id ? path.join(sessionsDir, `${id}.json`) : null;
+};
+const n = (v) => Math.max(0, Number(v) || 0);
+
+/**
+ * Spend since the last look, by harness:
+ *   claude       the transcript's running cost-state (USD from Claude Code, subagents included)
+ *   cursor       tokens on the stop payload (one user turn; Cursor reports no USD and no subagents)
+ *   codex        token_usage on each PostModelRequest (no USD: priced from buildline.json)
+ *   antigravity  hooks carry no usage; `buildline step --headless` records it from the CLI's output
+ */
+function bookSpend(input) {
+  const file = sessionFile(input);
+  const session = file && readJson(file);
+  if (!session) return;
+  if (host === 'cursor') {
+    if (input.input_tokens == null && input.output_tokens == null) return;
+    const cacheRead = n(input.cache_read_tokens);
+    const cacheWrite = n(input.cache_write_tokens);
+    return bookRows(session, [{ model: input.model_id || input.model || 'cursor', input: Math.max(0, n(input.input_tokens) - cacheRead - cacheWrite), output: n(input.output_tokens), cacheRead, cacheWrite }]);
+  }
+  if (host === 'codex') {
+    const u = input.token_usage;
+    if (!u) return;
+    const cacheRead = n(u.cached_input_tokens);
+    return bookRows(session, [{ model: input.model || 'codex', input: Math.max(0, n(u.input_tokens) - cacheRead), output: n(u.output_tokens), cacheRead, cacheWrite: n(u.cache_write_input_tokens) }]);
+  }
+  if (host !== 'claude' || !input.transcript_path) return;
+  const cur = lastCostState(input.transcript_path);
+  if (!cur) return;
+  const rows = costDelta(session.cost || null, cur);
+  // Always move the baseline on, so spend from before the session picked a feature isn't booked to it later.
+  session.cost = { startTime: cur.startTime || null, modelUsage: cur.modelUsage };
+  fs.writeFileSync(file, JSON.stringify(session, null, 2) + '\n');
+  bookRows(session, rows);
+}
+
 let raw = '';
 process.stdin.on('data', (c) => (raw += c));
 process.stdin.on('end', () => {
   let input = {};
   try {
-    input = raw ? JSON.parse(raw) : {};
+    input = normalize(raw ? JSON.parse(raw) : {});
   } catch {}
+  // An apply_patch that touches several files is checked file by file.
+  const each = (fn) => (input.files?.length ? input.files.forEach((f) => fn({ ...input, tool_input: { file_path: f } })) : fn(input));
   try {
     // Spend is booked before the heartbeat ends a session (it removes the session file) and after a stop.
     if (mode === 'session-end') bookSpend(input);
     if (mode === 'session-start') sessionStart(), heartbeat(input, 'start');
-    else if (mode === 'guard') guard(input);
-    else if (mode === 'pre') heartbeat(input, 'tool'), guard(input);
+    else if (mode === 'guard') each(guard);
+    else if (mode === 'pre') heartbeat(input, 'tool'), each(guard);
     else if (mode === 'prompt') heartbeat(input, 'prompt');
     else if (mode === 'post') heartbeat(input, 'post');
     else if (mode === 'notify') heartbeat(input, 'notify');
     else if (mode === 'stop') heartbeat(input, 'stop'), bookSpend(input);
+    else if (mode === 'model') bookSpend(input);
     else if (mode === 'session-end') heartbeat(input, 'end');
+    // Cursor treats a pre-tool hook with no answer as a failure; Antigravity reads silence as "ask as usual".
+    if (host === 'cursor' && mode === 'pre') process.stdout.write('{"permission":"allow"}\n');
+    if (host === 'cursor' && mode === 'prompt') process.stdout.write('{"continue":true}\n');
   } catch (err) {
     // A broken hook must never break the session.
     process.stderr.write(`buildline hook error: ${err.message}\n`);

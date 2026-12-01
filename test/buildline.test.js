@@ -932,3 +932,76 @@ test('hooks: Claude Code spend is booked per turn from the transcript, and edits
   hook(root, 'session-end', { session_id: 's1', transcript_path: transcript });
   assert.equal(featureJson(root, '001').usage.usd, 1.3);
 });
+
+const hostHook = (root, mode, host, input) =>
+  spawnSync(process.execPath, [path.join(root, '.buildline/bin/hook.mjs'), mode, '--host', host], { encoding: 'utf8', input: JSON.stringify(input), cwd: root, env: { ...process.env, CLAUDE_PROJECT_DIR: '' } });
+
+test('hosts: Cursor, Codex and Antigravity get hooks, skills, spend and the same guards', () => {
+  const root = tmp();
+  write(root, '.cursor/hooks.json', JSON.stringify({ version: 1, hooks: { stop: [{ command: './mine.sh' }] } }));
+  install(root, { autonomy: 4, agents: ['claude', 'codex', 'cursor', 'antigravity'] });
+  setConfig(root, { budgets: { feature: 1 }, pricing: { 'gpt-5': { input: 1, output: 10, cacheRead: 0.1 } } });
+  // Hook files merge next to the person's own; skills for the other harnesses.
+  const cursor = JSON.parse(read(root, '.cursor/hooks.json'));
+  assert.equal(cursor.hooks.stop[0].command, './mine.sh');
+  assert.match(cursor.hooks.preToolUse[0].command, /hook\.mjs pre --host cursor/);
+  assert.match(JSON.parse(read(root, '.codex/hooks.json')).hooks.PostModelRequest[0].hooks[0].command, /model --host codex/);
+  assert.equal(JSON.parse(read(root, '.agents/hooks.json')).buildline.PreToolUse[0].matcher, '*');
+  assert.match(read(root, '.agents/skills/buildline-build/SKILL.md'), /stations\/build\.md/);
+  script(root, 'new', 'Saved carts');
+
+  // Codex: a $skill prompt binds the session; each model request is booked, priced from buildline.json.
+  hostHook(root, 'prompt', 'codex', { session_id: 'cx', prompt: '$buildline-spec 1' });
+  hostHook(root, 'model', 'codex', { session_id: 'cx', model: 'gpt-5-codex', token_usage: { input_tokens: 300000, cached_input_tokens: 100000, output_tokens: 20000 } });
+  let d = featureJson(root, '001');
+  assert.equal(d.usage.byModel['gpt-5-codex'].usd, 0.41);
+  assert.equal(d.usage.tokens.cacheRead, 100000);
+
+  // Cursor: tokens on the stop payload (input includes cache), keyed by conversation.
+  hostHook(root, 'prompt', 'cursor', { conversation_id: 'cu', prompt: '/buildline-spec 1' });
+  const stop = hostHook(root, 'stop', 'cursor', { conversation_id: 'cu', model: 'claude-opus-5-5', input_tokens: 1500, output_tokens: 100, cache_read_tokens: 1000, cache_write_tokens: 0 });
+  assert.equal(stop.status, 0);
+  d = featureJson(root, '001');
+  assert.equal(d.usage.byModel['claude-opus-5-5'].tokens, 600);
+  assert.equal(d.usage.unpriced, 600); // no price for it in buildline.json: counted apart, flagged on the board
+
+  // Over budget: each harness gets a denial it understands.
+  script(root, 'usage', '1', '--usd', '1');
+  const cu = hostHook(root, 'pre', 'cursor', { conversation_id: 'cu', tool_name: 'Write', tool_input: { file_path: path.join(root, 'src/a.js') } });
+  assert.equal(cu.status, 2);
+  assert.equal(JSON.parse(cu.stdout).permission, 'deny');
+  const ok = hostHook(root, 'pre', 'cursor', { conversation_id: 'cu', tool_name: 'Read', tool_input: { file_path: path.join(root, 'package.json') } });
+  assert.deepEqual([ok.status, JSON.parse(ok.stdout).permission], [0, 'allow']);
+  const cx = hostHook(root, 'pre', 'codex', { session_id: 'cx', tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Update File: src/a.js\n@@\n-a\n+b\n*** End Patch' } });
+  assert.equal(cx.status, 2);
+  assert.match(cx.stderr, /budget/);
+  hostHook(root, 'pre', 'antigravity', { conversationId: 'ag', toolCall: { name: 'run_command', args: { CommandLine: 'node .buildline/bin/feature.mjs log 1 hello' } } });
+  const ag = hostHook(root, 'pre', 'antigravity', { conversationId: 'ag', toolCall: { name: 'write_to_file', args: { TargetFile: path.join(root, 'src/a.js') } } });
+  assert.equal(JSON.parse(ag.stdout).decision, 'deny');
+
+  // The guard against hand edits to feature.json works the same everywhere.
+  const fj = path.join(root, '.buildline/features', fs.readdirSync(path.join(root, '.buildline/features')).find((x) => x.startsWith('001')), 'feature.json');
+  assert.equal(hostHook(root, 'pre', 'antigravity', { conversationId: 'zz', toolCall: { name: 'replace_file_content', args: { TargetFile: fj } } }).status, 2);
+
+  // remove takes our hooks out and leaves the person's.
+  applyRemove(root, removePlan(root, JSON.parse(read(root, '.buildline/buildline.json'))));
+  assert.deepEqual(JSON.parse(read(root, '.cursor/hooks.json')), { version: 1, hooks: { stop: [{ command: './mine.sh' }] } });
+  assert.ok(!fs.existsSync(path.join(root, '.codex/hooks.json')));
+  assert.ok(!fs.existsSync(path.join(root, '.agents/hooks.json')));
+});
+
+test('headless runs: Codex, Cursor, Antigravity and Gemini output gives the run’s usage', async () => {
+  const { usageFromOutput } = await import('../src/models.js');
+  const codex = ['{"type":"thread.started","thread_id":"t"}', '{"type":"item.completed","item":{"type":"agent_message","text":"Spec drafted."}}', '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":50}}', '{"type":"turn.completed","usage":{"input_tokens":3000,"cached_input_tokens":1000,"output_tokens":90}}'].join('\n');
+  assert.deepEqual(usageFromOutput('codex', codex, 'gpt-5-codex'), { text: 'Spec drafted.', rows: [{ model: 'gpt-5-codex', input: 2000, output: 90, cacheRead: 1000, cacheWrite: 0 }] });
+  const cursor = JSON.stringify({ type: 'result', result: 'Done', usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 } });
+  assert.deepEqual(usageFromOutput('cursor', cursor).rows, [{ model: 'cursor', input: 10, output: 5, cacheRead: 2, cacheWrite: 1 }]);
+  const agy = JSON.stringify({ conversation_id: 'c', response: 'ok', usage: { input_tokens: 7, output_tokens: 3, thinking_tokens: 2, cache_read_tokens: 1 } });
+  assert.deepEqual(usageFromOutput('antigravity', agy, 'gemini-3-pro').rows, [{ model: 'gemini-3-pro', input: 7, output: 5, cacheRead: 1, cacheWrite: 0 }]);
+  const gemini = JSON.stringify({ response: 'hi', stats: { models: { 'gemini-2.5-pro': { tokens: { prompt: 100, candidates: 20, cached: 40, thoughts: 5 } } } } });
+  assert.deepEqual(usageFromOutput('gemini', gemini).rows, [{ model: 'gemini-2.5-pro', input: 60, output: 25, cacheRead: 40, cacheWrite: 0 }]);
+  assert.deepEqual(usageFromOutput('cursor', 'not json'), { text: 'not json', rows: [] });
+  assert.deepEqual(launchArgs({ cli: 'cursor', model: 'sonnet-4' }, 'go', { headless: true, json: true }), ['cursor-agent', ['-m', 'sonnet-4', '-p', '--force', '--output-format', 'json', 'go']]);
+  assert.deepEqual(launchArgs({ cli: 'antigravity', model: null }, 'go', { headless: true, json: true }), ['agy', ['-p', '--output-format', 'json', 'go']]);
+  assert.deepEqual(parseModel('antigravity:gemini-3-pro'), { cli: 'antigravity', model: 'gemini-3-pro' });
+});

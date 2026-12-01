@@ -17,6 +17,7 @@ Ask at most two clarifying questions. If something is still unknown, write it do
 Look at the code briefly (search, don't read everything) and pick a type:
 
 - `fix`: a bug or a small, well-understood change; roughly one file or one component; no new UX decisions.
+- `change`: several files or modules, but no new UX and no architecture decision (a rename across pages, a new field end to end on an existing screen). It skips design.
 - `feature`: new behaviour or UI, touches several modules, or needs a product or design decision.
 - `epic`: more than one PR's worth, or several independent user outcomes. Plan to split it.
 
@@ -24,13 +25,14 @@ State the type and the reason in one line. The person can override.
 
 ## 3. Create the feature
 
-Run `node .buildline/bin/feature.mjs new "<title>" --type <type>` (add `--owner "<name>"` if the person told you who owns it). It creates `.buildline/features/<id>-<slug>/` with `feature.json`, `spec.md` and `progress.md`, and sets the starting status: `build` for a fix, `spec` otherwise.
+Run `node .buildline/bin/feature.mjs new "<title>" --type <type>` (add `--owner "<name>"` if the person told you who owns it). It creates `.buildline/features/<id>-<slug>/` with `feature.json`, `spec.md` and `progress.md`, and sets the starting status: `build` for a fix, `spec` otherwise. If the work touches paths that need the full route (`routing.feature` in `buildline.json`, by default the sensitive paths), size it `feature`: a fix or change touching them is refused later.
 
 Then fill in `spec.md → ## Brief` (problem, who, outcome, open questions).
 
 ## 4. Route
 
 - `fix` → it starts at `build`. In `spec.md`, also fill `## Acceptance` with a single scenario that reproduces the bug (it must fail before the fix). Next: `/buildline-build <id>`.
+- `change` → it starts at `spec`, then goes straight to `plan`. Next: `/buildline-spec <id>`.
 - `feature` → it starts at `spec`. Next: `/buildline-spec <id>`.
 - `epic` → it starts at `spec`. Next: `/buildline-spec <id>`, which will end by proposing the split into child features.
 
