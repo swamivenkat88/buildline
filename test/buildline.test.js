@@ -1051,6 +1051,40 @@ test('limits: BUILDLINE_LIMITS merges a shared file over buildline.json without 
   assert.deepEqual(cfg.limits, { returns: { review: 3 } });
 });
 
+test('init and update add the budgets and limits an older buildline.json lacks, and keep blocks that are there', () => {
+  const cli = (root, ...args) => spawnSync(process.execPath, [bin, ...args, '-C', root], { encoding: 'utf8' });
+  const old = (root, extra = {}) => {
+    install(root, { autonomy: 2 });
+    const cfg = JSON.parse(read(root, '.buildline/buildline.json'));
+    delete cfg.budgets;
+    delete cfg.limits;
+    fs.writeFileSync(path.join(root, '.buildline/buildline.json'), JSON.stringify({ ...cfg, review: { ...cfg.review, maxRounds: 4 }, ...extra }, null, 2));
+  };
+  const cfg = (root) => JSON.parse(read(root, '.buildline/buildline.json'));
+
+  const a = tmp();
+  old(a);
+  assert.equal(cli(a, 'update', '--dry-run').status, 0);
+  assert.equal(cfg(a).limits, undefined); // a dry run writes nothing
+  assert.equal(cli(a, 'update').status, 0);
+  assert.deepEqual(cfg(a).budgets, { fix: 5, change: 15, feature: 40 });
+  assert.equal(cfg(a).limits.moves.feature, 20);
+  assert.equal(cfg(a).limits.returns.review, 4); // the old maxRounds carries over
+  assert.equal(cfg(a).review.maxRounds, undefined);
+  assert.equal(cfg(a).autonomy, 2);
+
+  const b = tmp();
+  old(b, { budgets: { feature: 99 } });
+  assert.equal(cli(b, 'init', '-y').status, 0);
+  assert.deepEqual(cfg(b).budgets, { feature: 99 }); // kept as it was
+  assert.equal(cfg(b).limits.subagents.total, 40);
+
+  // Nothing missing: the file is left byte for byte.
+  const before = read(b, '.buildline/buildline.json');
+  cli(b, 'update');
+  assert.equal(read(b, '.buildline/buildline.json'), before);
+});
+
 const hostHook = (root, mode, host, input) =>
   spawnSync(process.execPath, [path.join(root, '.buildline/bin/hook.mjs'), mode, '--host', host], { encoding: 'utf8', input: JSON.stringify(input), cwd: root, env: { ...process.env, CLAUDE_PROJECT_DIR: '' } });
 

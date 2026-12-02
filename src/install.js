@@ -50,6 +50,30 @@ export function defaultGates(stack) {
 
 export const DEFAULT_BUDGETS = { fix: 5, change: 15, feature: 40 };
 
+/**
+ * Add the `budgets` and `limits` blocks an existing buildline.json lacks (installs from
+ * before they existed). Blocks already there are kept as they are, even if partial. Adding
+ * `limits` drops `review.maxRounds`, which `limits.returns.review` replaces.
+ * Returns { config, added } where added names the blocks added.
+ */
+export function addMissingDefaults(config) {
+  const out = structuredClone(config || {});
+  const added = [];
+  if (!('budgets' in out)) {
+    out.budgets = { ...DEFAULT_BUDGETS };
+    added.push('budgets');
+  }
+  if (!('limits' in out)) {
+    out.limits = structuredClone(DEFAULT_LIMITS);
+    if (out.review?.maxRounds != null) {
+      out.limits.returns.review = out.review.maxRounds;
+      delete out.review.maxRounds;
+    }
+    added.push('limits');
+  }
+  return { config: out, added };
+}
+
 export function makeConfig(stack, answers) {
   return {
     version: 1,

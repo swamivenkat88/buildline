@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import * as p from '@clack/prompts';
 import pc from 'picocolors';
 import { detect, describeStack } from './detect.js';
-import { AGENTS, AUTONOMY, VERSION, makeConfig, plan, apply, removePlan, applyRemove, defaultGates } from './install.js';
+import { AGENTS, AUTONOMY, VERSION, makeConfig, plan, apply, removePlan, applyRemove, defaultGates, addMissingDefaults } from './install.js';
 import { loadManifest } from './files.js';
 import { PHASES, MODEL_STATIONS, CLIS, binOf, modelFor, parseModel, parseModelList, describeModel, discoverModelOptions, checkModel, stationPrompt, launchArgs, usageFromOutput, externalClis } from './models.js';
 import { recordUsage } from '../templates/bin/feature.mjs';
@@ -87,6 +87,7 @@ export async function init(root, opts) {
     if (!go) return p.outro('Nothing changed.');
     return update(root, { ...opts, quietIntro: true });
   }
+  if (existingConfig) fillDefaults(root, existingConfig, opts);
 
   const detectedAgents = ['claude', 'codex', 'cursor'];
   if (stack.existingAgentConfig.includes('Gemini CLI')) detectedAgents.push('gemini');
@@ -207,9 +208,23 @@ export async function init(root, opts) {
 
 // ---- update / remove ---------------------------------------------------------
 
+/** Add the budgets and limits blocks buildline.json lacks; a dry run only says so. Returns the config. */
+function fillDefaults(root, config, opts = {}) {
+  const { config: filled, added } = addMissingDefaults(config);
+  if (!added.length) return config;
+  const what = added.map((k) => `\`${k}\``).join(' and ');
+  if (opts.dryRun) {
+    p.log.info(`Would add the default ${what} to .buildline/buildline.json.`);
+    return config;
+  }
+  fs.writeFileSync(configPath(root), JSON.stringify(filled, null, 2) + '\n');
+  p.log.info(`Added the default ${what} to .buildline/buildline.json. Edit them there; blocks you already had are left alone.`);
+  return filled;
+}
+
 export async function update(root, opts) {
   if (!opts.quietIntro) p.intro(pc.bgYellow(pc.black(' buildline update ')));
-  const config = loadConfig(root);
+  const config = fillDefaults(root, loadConfig(root), opts);
   const manifest = loadManifest(root);
   const result = plan(root, config, { force: opts.force });
   const { lines } = summarisePlan(result.plans);

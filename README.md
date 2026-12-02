@@ -254,7 +254,7 @@ Each feature gets a budget by type, in USD. `init` writes these defaults to `.bu
 - **A move, return or USD cap** blocks the feature the same way a budget does: `move` refuses, the hooks refuse edits and subagents, and `approve <id> budget` raises each cap that was hit by its configured amount again (`--usd` sets the USD cap that was hit).
 - **A subagent cap** refuses only the next subagent. Claude Code's hook counts each `Agent` call. Elsewhere, agents run `node .buildline/bin/feature.mjs spawn <id> <agent-name>` before starting one; it refuses or counts it.
 - **Shared ceilings:** `BUILDLINE_LIMITS=/path/to/limits.json` merges a file with `budgets` and `limits` over the repo's, for an org-wide cap. It is never written into `buildline.json`.
-- Without a `limits` block (installs from before this), only `review.maxRounds` applies, as before.
+- Installs from before this get the defaults on their next `buildline update` (or `init`). Until then only `review.maxRounds` applies.
 
 Nothing extra lands in your repo: totals live in each `feature.json`, and the per-session bookkeeping sits in git-ignored `.buildline/sessions/`.
 
@@ -395,7 +395,7 @@ Full reference: [docs/cli.md](docs/cli.md)
 npx github:swamivenkat88/buildline update     # in your project; add --dry-run to preview
 ```
 
-It shows every change first, refreshes playbooks, skills and hooks, **keeps files you've edited**, and never touches your config, context or features. To get the new defaults (`budgets`, `routing`), add them to `buildline.json` yourself; `update` never rewrites it.
+It shows every change first, refreshes playbooks, skills and hooks, **keeps files you've edited**, and never touches your context or features. In `buildline.json` it only adds the `budgets` and `limits` blocks when they are missing (carrying `review.maxRounds` over into `limits.returns.review`); every other setting, and any block you already have, stays as it is. `init` on a repo that already has Buildline does the same. Other new defaults (`routing`) you add yourself.
 
 ## Requirements
 
