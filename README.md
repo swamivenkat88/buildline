@@ -19,7 +19,7 @@ real quality gates, independent verification, a budget per feature, and a clear 
 npx github:swamivenkat88/buildline
 ```
 
-[Quick start](#quick-start-5-minutes) · [The workflow](#the-workflow) · [Your agent](#set-it-up-for-your-agent) · [Daily use](#daily-use) · [Budgets & cost](#budgets-and-cost) · [Dashboard](#the-dashboard) · [Concepts](#concepts-in-one-page) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start-5-minutes) · [The workflow](#the-workflow) · [Your agent](#set-it-up-for-your-agent) · [Mix agents](#mix-agents-and-models-per-station) · [Daily use](#daily-use) · [Budgets & cost](#budgets-and-cost) · [Dashboard](#the-dashboard) · [Concepts](#concepts-in-one-page) · [Troubleshooting](#troubleshooting)
 
 </div>
 
@@ -159,22 +159,95 @@ Hook files are merged next to your own entries, and `npx buildline remove` takes
 - **Claude Code.** Most complete: skills, subagents in clean contexts, hooks, `/goal` autopilot (`npx buildline run <id>`).
 - **Cursor.** Hooks need a recent Cursor. Its hooks don't report subagent tokens, so leave some headroom in budgets. Headless: `models set review cursor` routes the review station to `cursor-agent -p`.
 - **Codex.** Hooks arrived in 0.99, `PreToolUse` in 0.117. Codex loads project hooks only once you trust the project and approve each hook in `/hooks` (re-approve after `buildline update` changes them). On older Codex, rules and the feature script still apply; spend comes from headless runs. Codex reports no USD: add its models to `pricing`.
-- **Antigravity.** Reads `AGENTS.md` and `.agents/skills`. Hooks carry no token counts, so spend is recorded from headless runs (`models set build antigravity` → `agy -p --output-format json`), or reported with `feature.mjs usage`. Hook support is most reliable in the `agy` CLI.
+- **Antigravity.** Reads `AGENTS.md` and `.agents/skills`. Hooks carry no token counts, so spend is recorded from headless runs (`models set build antigravity` → `agy --mode auto --output-format json -p`), or reported with `feature.mjs usage`. Hook support is most reliable in the `agy` CLI.
 - **Gemini CLI, Copilot, anything else.** `--agents gemini` adds a `GEMINI.md` import; every agent can follow `AGENTS.md` and the playbooks. Spend from headless Gemini runs is recorded too.
 
 </details>
 
-### Mix models per station
+### Mix agents and models per station
 
-Plan with one model, build with another, review with a third vendor:
+Any station can run on Claude Code, Codex or Antigravity, each on the model you choose: Claude plans, Antigravity builds, Codex checks. Here is the whole loop from a terminal.
+
+**1. Install and choose who runs what.** The wizard asks which agents you use (tick Claude Code, Codex, Antigravity), then *Which models should the stations use?* → *Choose for planning, building and checking*.
 
 ```bash
-npx buildline models                                  # interactive picker
-npx buildline models set planning fable               # spec, design, plan
-npx buildline models set building claude-opus-5-5     # build
-npx buildline models set review codex                 # or cursor, antigravity, gemini:<model>
-npx buildline step review 004 --headless              # run a station on its model; spend is booked to 004
+npx github:swamivenkat88/buildline init
+# or without prompts:
+npx github:swamivenkat88/buildline init -y \
+  --agents claude,codex,antigravity \
+  --models planning=opus,build=antigravity,checking=codex,default=sonnet
 ```
+
+Change it any time:
+
+```bash
+npx buildline models                         # picker; Codex and Antigravity are always offered
+npx buildline models set build antigravity   # one station (or antigravity:<model>)
+npx buildline models set checking codex      # verify + review (or codex:<model>)
+```
+
+| Value | Runs on |
+|---|---|
+| `opus`, `sonnet`, `fable`, or a full id like `claude-opus-5-5` | Claude Code |
+| `codex` or `codex:<model>` | Codex CLI (`codex exec`) |
+| `antigravity` or `antigravity:<model>` | Antigravity CLI (`agy`) |
+| `inherit`, or leave it out | whichever agent you typed the command in |
+
+**2. Check it before spending anything.**
+
+```bash
+npx buildline models          # table: who runs each station
+npx buildline models check    # Claude models: one tiny request each; Codex/agy: installed?
+npx buildline doctor          # whole install, including CLIs you routed to but haven't installed
+```
+
+Open Claude Code in the repo once (`claude`) and accept the trust prompt. Until then it ignores the project's allowed commands and refuses handoffs.
+
+**3. Start a piece of work**, in any agent or the terminal:
+
+```text
+/buildline-new Let users save carts for later
+```
+
+```bash
+npx buildline new "Let users save carts for later" --type feature
+```
+
+**4. Run the stations.** Each station routes itself, whichever agent you type it in.
+
+*From your agent:*
+
+```text
+/buildline-plan 001      # plan → opus: Claude switches to Opus for this command
+/buildline-build 001     # build → antigravity: Claude runs `npx buildline step build 001 --headless`
+/buildline-review 001    # review → codex: handed to Codex the same way
+```
+
+In Codex type `$buildline-build 001`. A station routed to Claude or Antigravity is handed off from Codex too, and Antigravity hands off the same way.
+
+*From the terminal* (best for long stations: Claude Code's shell tool times out after 10 minutes):
+
+```bash
+npx buildline step build 001 --print      # show the exact command first
+npx buildline step build 001 --headless   # agy --mode auto -p …, tokens booked to 001
+npx buildline step verify 001 --headless  # claude -p "/buildline-verify 001" …
+npx buildline step review 001 --headless  # codex exec --sandbox workspace-write …
+npx buildline step plan 001               # without --headless: opens an interactive session
+```
+
+*Autopilot* (autonomy L3+): `npx buildline run 001` starts Claude Code and loops build → verify → review until ship. The loop starts on Claude; verify and review inside it still hand off to their own agents.
+
+**5. Watch it.**
+
+```bash
+npx buildline ui       # http://127.0.0.1:4545: board, each station's model, live sessions, Cost tab
+npx buildline watch    # the same in the terminal
+npx buildline status   # one-shot board with spend per feature
+```
+
+Each board column shows the model it runs on. The Cost tab splits spend by station and by model, Claude, Codex and Antigravity side by side.
+
+How headless runs are allowed to act: Claude uses `--permission-mode acceptEdits`, Codex `--sandbox workspace-write`, and Antigravity `--mode auto` (it may also run shell commands, so it can run the gates, `feature.mjs` and commit on its own). Codex and Antigravity report tokens, not dollars; the default `pricing` turns them into USD (see [Budgets and cost](#budgets-and-cost)). More in [docs/models.md](docs/models.md).
 
 ## Daily use
 
@@ -206,13 +279,20 @@ node .buildline/bin/gates.mjs                   # all quality gates; exit 1 on f
 
 Each feature gets a budget by type, in USD. `init` writes these defaults to `.buildline/buildline.json`; change them freely:
 
-```json
+```jsonc
 "budgets": { "fix": 5, "change": 15, "feature": 40 },
 "pricing": {
-  "gpt-5":  { "input": 1.25, "output": 10, "cacheRead": 0.125 },
-  "gemini": { "input": 1.25, "output": 10, "cacheRead": 0.31 }
+  "codex":             { "input": 2,   "output": 10,  "cacheRead": 0.1 },
+  "gpt-6.2-sol":       { "input": 2,   "output": 10,  "cacheRead": 0.1 },
+  "gpt-5.3-codex":     { "input": 1.75, "output": 14, "cacheRead": 0.175 },
+  "antigravity":       { "input": 1.5, "output": 7.5, "cacheRead": 0.075 },
+  "gemini-4-hydrogen": { "input": 1.5, "output": 7.5, "cacheRead": 0.075 },
+  "gemini":            { "input": 1.25, "output": 10, "cacheRead": 0.31 }
+  // … plus the other GPT-6, GPT-5.x and Gemini 4 models
 }
 ```
+
+The defaults are standard API prices from [OpenAI](https://developers.openai.com/api/docs/pricing) and [Google](https://aistudio.google.com/docs/pricing) as of December 2026. `codex` and `antigravity` price runs on each CLI's default model, which are booked under those names (priced as `gpt-6.2-sol` and `gemini-4-hydrogen`). If you're on a subscription rather than API billing, treat these as an estimate of what the work would cost. `init` and `update` add `pricing` when your `buildline.json` has none and leave an existing one alone.
 
 - **Spend is booked as it happens** to the feature a session works on, split by station and model. Claude Code reports USD itself. For tools that report only tokens (Codex, Cursor, Antigravity, Gemini), `pricing` turns tokens into USD: USD per million tokens, matched on part of the model name, longest match wins. Tokens with no price are counted separately and flagged, so a missing price shows up instead of silently reading $0.
 - **At 80%** the card turns amber and the history notes it.

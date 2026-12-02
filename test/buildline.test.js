@@ -1076,6 +1076,22 @@ test('limits: BUILDLINE_LIMITS merges a shared file over buildline.json without 
   assert.deepEqual(cfg.limits, { returns: { review: 3 } });
 });
 
+test('pricing: default Codex and Antigravity runs, and their named models, are priced', async () => {
+  const { priceOf } = await import('../templates/bin/feature.mjs');
+  const { DEFAULT_PRICING } = await import('../src/install.js');
+  const config = { pricing: DEFAULT_PRICING };
+  const usd = (model) => priceOf(config, model, { input: 1e6, output: 1e6 });
+  assert.equal(usd('codex'), 12); // a run on Codex's default model
+  assert.equal(usd('antigravity'), 9); // a run on Antigravity's default model
+  assert.equal(usd('gpt-5.3-codex'), 15.75); // longest match beats "codex" and "gpt-5"
+  assert.equal(usd('gpt-5.6-sol'), 35); // not the older gpt-5 price
+  assert.equal(usd('gemini-4-neon'), 18);
+  assert.equal(usd('gemini-2.5-pro'), 11.25); // falls back to "gemini"
+  const root = tmp();
+  install(root);
+  assert.deepEqual(JSON.parse(read(root, '.buildline/buildline.json')).pricing, DEFAULT_PRICING);
+});
+
 test('init and update add the budgets and limits an older buildline.json lacks, and keep blocks that are there', () => {
   const cli = (root, ...args) => spawnSync(process.execPath, [bin, ...args, '-C', root], { encoding: 'utf8' });
   const old = (root, extra = {}) => {
@@ -1083,6 +1099,7 @@ test('init and update add the budgets and limits an older buildline.json lacks, 
     const cfg = JSON.parse(read(root, '.buildline/buildline.json'));
     delete cfg.budgets;
     delete cfg.limits;
+    delete cfg.pricing;
     fs.writeFileSync(path.join(root, '.buildline/buildline.json'), JSON.stringify({ ...cfg, review: { ...cfg.review, maxRounds: 4 }, ...extra }, null, 2));
   };
   const cfg = (root) => JSON.parse(read(root, '.buildline/buildline.json'));
@@ -1097,6 +1114,7 @@ test('init and update add the budgets and limits an older buildline.json lacks, 
   assert.equal(cfg(a).limits.returns.review, 4); // the old maxRounds carries over
   assert.equal(cfg(a).review.maxRounds, undefined);
   assert.equal(cfg(a).autonomy, 2);
+  assert.deepEqual(cfg(a).pricing.codex, { input: 2, output: 10, cacheRead: 0.1 });
 
   const b = tmp();
   old(b, { budgets: { feature: 99 } });

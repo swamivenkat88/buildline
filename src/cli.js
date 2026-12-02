@@ -208,11 +208,12 @@ export async function init(root, opts) {
 
 // ---- update / remove ---------------------------------------------------------
 
-/** Add the budgets and limits blocks buildline.json lacks; a dry run only says so. Returns the config. */
+/** Add the budgets, limits and pricing blocks buildline.json lacks; a dry run only says so. Returns the config. */
 function fillDefaults(root, config, opts = {}) {
   const { config: filled, added } = addMissingDefaults(config);
   if (!added.length) return config;
-  const what = added.map((k) => `\`${k}\``).join(' and ');
+  const names = added.map((k) => `\`${k}\``);
+  const what = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
   if (opts.dryRun) {
     p.log.info(`Would add the default ${what} to .buildline/buildline.json.`);
     return config;

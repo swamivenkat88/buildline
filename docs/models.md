@@ -98,4 +98,4 @@ Headless runs may edit files in the project but nothing beyond it: Claude uses `
 
 ## Spend from other CLIs
 
-`npx buildline step <station> <id> --headless` on Codex, Cursor, Antigravity or Gemini asks the CLI for JSON output, prints its answer, and books the run's token usage to the feature at that station. These CLIs report tokens, not dollars: add their models to `pricing` in `buildline.json` (USD per million tokens) so the spend counts against the feature's budget. See [Budgets and cost](../README.md#budgets-and-cost).
+`npx buildline step <station> <id> --headless` on Codex, Cursor, Antigravity or Gemini asks the CLI for JSON output, prints its answer, and books the run's token usage to the feature at that station. These CLIs report tokens, not dollars. `init` writes default `pricing` to `buildline.json` (USD per million tokens, December 2026 API prices), including `codex` and `antigravity` for runs on each CLI's default model, so the spend counts against the feature's budget. Add or correct models there. See [Budgets and cost](../README.md#budgets-and-cost).

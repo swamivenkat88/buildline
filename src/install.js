@@ -50,8 +50,38 @@ export function defaultGates(stack) {
 
 export const DEFAULT_BUDGETS = { fix: 5, change: 15, feature: 40 };
 
+// USD per million tokens for tools that report tokens but not dollars (Codex, Antigravity,
+// Gemini, Cursor). Keys match part of the model name, longest match wins. "codex" and
+// "antigravity" price runs on each CLI's default model, which are booked under those names.
+// Standard API prices from developers.openai.com/api/docs/pricing and
+// aistudio.google.com/docs/pricing, December 2026. Gemini 3.8 Flash uses its 2027 price.
+export const DEFAULT_PRICING = {
+  codex: { input: 2, output: 10, cacheRead: 0.1 }, // as gpt-6.2-sol, Codex's documented model
+  'gpt-6.2-astra': { input: 8, output: 40, cacheRead: 0.4 },
+  'gpt-6.2-sol': { input: 2, output: 10, cacheRead: 0.1 },
+  'gpt-6.1-sol': { input: 2, output: 10, cacheRead: 0.1 },
+  'gpt-6.1-terra': { input: 1, output: 5, cacheRead: 0.05 },
+  'gpt-6-astra': { input: 10, output: 50, cacheRead: 1 },
+  'gpt-6-sol': { input: 2, output: 10, cacheRead: 0.2 },
+  'gpt-6-luna': { input: 0.1, output: 0.5, cacheRead: 0.01 },
+  'gpt-5.6-sol': { input: 5, output: 30, cacheRead: 0.5 },
+  'gpt-5.6-terra': { input: 2, output: 12, cacheRead: 0.2 },
+  'gpt-5.6-luna': { input: 0.2, output: 1.2, cacheRead: 0.02 },
+  'gpt-5.5': { input: 5, output: 30, cacheRead: 0.5 },
+  'gpt-5.4': { input: 2.5, output: 15, cacheRead: 0.25 },
+  'gpt-5.3-codex': { input: 1.75, output: 14, cacheRead: 0.175 },
+  'gpt-5': { input: 1.25, output: 10, cacheRead: 0.125 },
+  antigravity: { input: 1.5, output: 7.5, cacheRead: 0.075 }, // as gemini-4-hydrogen, the Antigravity agent's model
+  'gemini-4-hydrogen': { input: 1.5, output: 7.5, cacheRead: 0.075 },
+  'gemini-4-neon': { input: 3, output: 15, cacheRead: 0.15 },
+  'gemini-4-argon': { input: 4, output: 20, cacheRead: 0.2 },
+  'gemini-4-carbon': { input: 4, output: 20, cacheRead: 0.2 },
+  'gemini-3.8-flash': { input: 1.5, output: 7.5, cacheRead: 0.15 },
+  gemini: { input: 1.25, output: 10, cacheRead: 0.31 },
+};
+
 /**
- * Add the `budgets` and `limits` blocks an existing buildline.json lacks (installs from
+ * Add the `budgets`, `limits` and `pricing` blocks an existing buildline.json lacks (installs from
  * before they existed). Blocks already there are kept as they are, even if partial. Adding
  * `limits` drops `review.maxRounds`, which `limits.returns.review` replaces.
  * Returns { config, added } where added names the blocks added.
@@ -70,6 +100,10 @@ export function addMissingDefaults(config) {
       delete out.review.maxRounds;
     }
     added.push('limits');
+  }
+  if (!('pricing' in out)) {
+    out.pricing = structuredClone(DEFAULT_PRICING);
+    added.push('pricing');
   }
   return { config: out, added };
 }
@@ -99,6 +133,8 @@ export function makeConfig(stack, answers) {
     budgets: answers.budgets || DEFAULT_BUDGETS,
     // Per-station caps: moves, returns, work sent back, subagents, USD per station. See .buildline/bin/feature.mjs.
     limits: answers.limits || structuredClone(DEFAULT_LIMITS),
+    // USD per million tokens, for tools that report tokens but not dollars. Edit freely.
+    pricing: answers.pricing || structuredClone(DEFAULT_PRICING),
   };
 }
 
