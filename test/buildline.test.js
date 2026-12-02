@@ -196,6 +196,31 @@ test('models: per-station routing reaches skills, subagents and launch commands'
   assert.equal(stationPrompt('codex', 'review', '004'), 'Follow .buildline/stations/review.md step by step for feature 004. Project rules are in AGENTS.md.');
 });
 
+test('models: each station can run on Claude Code, Codex or Antigravity', async () => {
+  const root = tmp();
+  install(root, { agents: ['claude', 'codex', 'antigravity'], models: { plan: 'opus', build: 'antigravity:gemini-3-pro', review: 'codex' } });
+  const claudeSkill = (name) => read(root, `.claude/skills/${name}/SKILL.md`);
+  const sharedSkill = (name) => read(root, `.agents/skills/${name}/SKILL.md`);
+  // Claude Code hands Codex and Antigravity stations off, and runs its own on the chosen model.
+  assert.match(claudeSkill('buildline-build'), /on Antigravity CLI .*npx buildline step build \$ARGUMENTS --headless/s);
+  assert.match(claudeSkill('buildline-review'), /on Codex CLI/);
+  assert.match(claudeSkill('buildline-plan'), /^model: opus$/m);
+  // Codex and Antigravity read the shared skills: each says who runs it, and to hand off otherwise.
+  assert.match(sharedSkill('buildline-plan'), /runs the plan station on Claude Code \(`opus`.*If you are Claude Code, carry on.*npx buildline step plan <id> --headless/s);
+  assert.match(sharedSkill('buildline-build'), /on Antigravity \(`antigravity:gemini-3-pro`.*If you are Antigravity, carry on/s);
+  assert.match(sharedSkill('buildline-review'), /on Codex \(`codex`.*If you are Codex, carry on/s);
+  // Stations on the session model run wherever they're typed.
+  assert.doesNotMatch(sharedSkill('buildline-verify'), /hand it off/);
+  assert.match(read(root, 'AGENTS.md'), /`antigravity` \/ `antigravity:<model>` on Antigravity/);
+  // Launch commands for each agent.
+  assert.deepEqual(launchArgs(parseModel('antigravity:gemini-3-pro'), 'go', { headless: true }), ['agy', ['--model', 'gemini-3-pro', '-p', 'go']]);
+  assert.deepEqual(launchArgs(parseModel('codex:gpt-5-codex'), 'go'), ['codex', ['-m', 'gpt-5-codex', 'go']]);
+  // The picker always offers Codex and Antigravity, installed or not.
+  const { discoverModelOptions } = await import('../src/models.js');
+  const values = (await discoverModelOptions({})).map((o) => o.value);
+  for (const v of ['codex', 'antigravity']) assert.ok(values.includes(v), `picker lacks ${v}`);
+});
+
 test('CLI: models from flags, set by phase, and step --print', () => {
   const root = tmp();
   const cli = (...args) => spawnSync(process.execPath, [bin, ...args, '-C', root], { encoding: 'utf8' });

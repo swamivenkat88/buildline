@@ -17,12 +17,15 @@ export const PHASES = {
 };
 
 export const CLIS = {
-  claude: { label: 'Claude Code', install: 'https://code.claude.com' },
-  codex: { label: 'Codex CLI', install: 'npm i -g @openai/codex' },
-  gemini: { label: 'Gemini CLI', install: 'npm i -g @google/gemini-cli' },
-  cursor: { label: 'Cursor CLI', install: 'curl https://cursor.com/install -fsS | bash', bin: 'cursor-agent' },
-  antigravity: { label: 'Antigravity CLI', install: 'https://antigravity.google', bin: 'agy' },
+  claude: { label: 'Claude Code', agent: 'Claude Code', install: 'https://code.claude.com' },
+  codex: { label: 'Codex CLI', agent: 'Codex', install: 'npm i -g @openai/codex' },
+  gemini: { label: 'Gemini CLI', agent: 'Gemini CLI', install: 'npm i -g @google/gemini-cli' },
+  cursor: { label: 'Cursor CLI', agent: 'Cursor', install: 'curl https://cursor.com/install -fsS | bash', bin: 'cursor-agent' },
+  antigravity: { label: 'Antigravity CLI', agent: 'Antigravity', install: 'https://antigravity.google', bin: 'agy' },
 };
+// The agents every station can be routed to, always offered by the picker (installed or not).
+// Gemini and Cursor stay available too, but only appear in the picker once installed.
+export const CORE_CLIS = ['claude', 'codex', 'antigravity'];
 /** The command that runs a CLI. */
 export const binOf = (cli) => CLIS[cli]?.bin || cli;
 
@@ -67,7 +70,7 @@ export function parseModelList(text) {
   return models;
 }
 
-const has = (cmd) => spawnSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { stdio: 'ignore' }).status === 0;
+export const has = (cmd) => spawnSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { stdio: 'ignore' }).status === 0;
 
 /** Model aliases the installed Claude Code advertises in `claude --help` (each tracks the newest model in its family). */
 export function claudeAliases() {
@@ -109,8 +112,11 @@ export async function discoverModelOptions(config = {}) {
   for (const a of aliases.length ? aliases : ['opus', 'sonnet', 'haiku']) push({ value: a, label: a, hint: 'newest model in this family, follows Claude Code updates' });
   for (const m of await anthropicModels()) push({ value: m.id, label: m.id, hint: m.name });
   for (const v of Object.values(config.models || {})) push({ value: v, label: v, hint: 'already in your config' });
-  for (const cli of ['codex', 'gemini', 'cursor', 'antigravity']) if (has(binOf(cli))) push({ value: cli, label: cli, hint: `${CLIS[cli].label}, its default model (or type ${cli}:<model>)` });
-  options.push({ value: '__other', label: 'Other…', hint: 'type any model name or id, e.g. claude-opus-5-5 or codex:gpt-5-codex' });
+  for (const cli of ['codex', 'antigravity', 'gemini', 'cursor']) {
+    const installed = has(binOf(cli));
+    if (installed || CORE_CLIS.includes(cli)) push({ value: cli, label: cli, hint: `${CLIS[cli].label}, its default model (or type ${cli}:<model>)${installed ? '' : ` · not installed: ${CLIS[cli].install}`}` });
+  }
+  options.push({ value: '__other', label: 'Other…', hint: 'type any model name or id, e.g. claude-opus-5-5, codex:gpt-5-codex or antigravity:<model>' });
   return options;
 }
 

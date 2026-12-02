@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { render, templatesDir } from './render.js';
 import { loadManifest, saveManifest, planWrite, applyPlan, planRemove, hash } from './files.js';
-import { modelFor, STATION_SUBAGENTS, CLIS } from './models.js';
+import { modelFor, describeModel, STATION_SUBAGENTS, CLIS } from './models.js';
 import { DEFAULT_SENSITIVE, DEFAULT_LIMITS } from '../templates/bin/feature.mjs';
 
 export const VERSION = JSON.parse(fs.readFileSync(path.join(templatesDir, '..', 'package.json'), 'utf8')).version;
@@ -170,7 +170,7 @@ export function buildEntries(root, config) {
   if (['codex', 'cursor', 'antigravity'].some(has)) {
     for (const [name, station, description] of STATION_SKILLS) {
       const front = ['---', `name: ${name}`, `description: ${JSON.stringify(description)}`, '---'].join('\n');
-      add(`.agents/skills/${name}/SKILL.md`, `${front}\n\nRead \`.buildline/stations/${station}.md\` now and follow it step by step. It is the single source of truth for this station, shared with every agent in the project; the rules are in AGENTS.md › Software factory.\n\nWhatever the person typed after the command (a feature id, an idea) is the argument the playbook refers to.\n`);
+      add(`.agents/skills/${name}/SKILL.md`, `${front}\n${agentsHandoff(station, modelFor(config, station))}\nRead \`.buildline/stations/${station}.md\` now and follow it step by step. It is the single source of truth for this station, shared with every agent in the project; the rules are in AGENTS.md › Software factory.\n\nWhatever the person typed after the command (a feature id, an idea) is the argument the playbook refers to.\n`);
     }
   }
   if (has('gemini')) entries.push({ path: 'GEMINI.md', mode: 'block', header: '# GEMINI.md', position: 'top', content: read('GEMINI.block.md') });
@@ -188,6 +188,17 @@ export function buildEntries(root, config) {
   add('.buildline/features/.gitkeep', '');
   if (config.ci) add('.github/workflows/buildline.yml', render(read('ci/buildline.yml'), vars));
   return entries;
+}
+
+/**
+ * The routing note at the top of a shared .agents skill (read by Codex, Cursor and
+ * Antigravity alike). A station on the session model runs wherever it was typed;
+ * one routed to an agent is handed off by every other agent.
+ */
+function agentsHandoff(station, m) {
+  if (m.cli === 'claude' && !m.model) return '';
+  const agent = CLIS[m.cli].agent;
+  return `\nThis project runs the ${station} station on ${agent} (\`${describeModel(m)}\`, from \`models.${station}\` in \`.buildline/buildline.json\`). If you are ${agent}, carry on below. Otherwise hand it off: run \`npx buildline step ${station} <id> --headless\` (the id the person gave, if any) in the shell, wait for it to finish, then summarise what it did and what is next. If the command fails because ${CLIS[m.cli].label} isn't installed, say so and follow the playbook below yourself.\n`;
 }
 
 // ---- .claude/settings.json ---------------------------------------------------

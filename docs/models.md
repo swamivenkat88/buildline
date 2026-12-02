@@ -12,7 +12,8 @@ The picker shows what's available right now:
 
 - **Claude Code aliases**, read from the `claude` you have installed (today: `fable`, `opus`, `sonnet`). An alias always means the newest model in that family, so `fable` moves to the next Fable when Claude Code does.
 - **Every Claude model id** from Anthropic's models API, when `ANTHROPIC_API_KEY` is set.
-- **Codex CLI, Gemini CLI, Cursor CLI (`cursor-agent`) and Antigravity CLI (`agy`)**, when they're installed. Use `cursor`, `antigravity`, or `cursor:<model>` / `antigravity:<model>`.
+- **Codex (`codex`) and Antigravity (`antigravity`)**, always, so any station can run on Claude Code, Codex or Antigravity. If one isn't installed yet, the picker says so and shows how to install it. Pin a model with `codex:<model>` or `antigravity:<model>`.
+- **Gemini CLI and Cursor CLI (`cursor-agent`)**, when they're installed. Use `gemini`, `cursor`, or `gemini:<model>` / `cursor:<model>`.
 - **Other…**: type any model name or id. Buildline saves exactly what you type and passes it to the tool.
 
 You choose either **by phase** (planning, building, checking, everything else) or **for every station**. The same picker runs during `npx buildline init`, and from the interactive menu.
@@ -24,6 +25,8 @@ npx buildline models set planning fable              # spec, design, plan
 npx buildline models set building claude-opus-5-5    # build
 npx buildline models set checking codex              # verify, review
 npx buildline models set review gemini:gemini-2.5-pro
+npx buildline models set build antigravity           # Antigravity builds
+npx buildline models set checking codex:gpt-5-codex  # Codex verifies and reviews
 npx buildline models set build inherit               # back to the session model
 npx buildline init -y --models planning=fable,building=opus
 ```
@@ -75,7 +78,7 @@ Aliases keep up automatically. Full ids pin a model, so nothing changes under yo
 
 - **Claude Code skills** get a `model:` line, so `/buildline-plan` runs on Fable even if the session started on Sonnet, and the session goes back to its own model afterwards.
 - **Subagents follow their station**: verify uses `buildline-verifier`, review `buildline-reviewer` and `buildline-finding-checker`, spec `buildline-spec-critic`, design `buildline-design-reviewer`, and onboard `buildline-mapper`.
-- **Stations set to another CLI** are handed off. Type `/buildline-review 004` in Claude Code with review set to `codex`, and Claude runs `npx buildline step review 004 --headless`, waits, and summarises what Codex did. Codex and Gemini follow the same rule through `AGENTS.md`.
+- **Stations set to another agent** are handed off, in every direction. Type `/buildline-review 004` in Claude Code with review set to `codex`, and Claude runs `npx buildline step review 004 --headless`, waits, and summarises what Codex did. The shared `.agents/skills` that Codex and Antigravity read say who runs each station too: type `$buildline-plan 004` in Codex with plan set to `opus`, or `/buildline-build 004` in Antigravity with build set to `codex`, and the station is handed to Claude Code or Codex the same way. Stations left on the session model run in whichever agent you typed them in.
 - **Autopilot** (`buildline run`) starts Claude Code on the build model. Verify and review inside the loop use their own models, or hand off the same way.
 
 ## Opening a station directly

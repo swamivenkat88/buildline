@@ -551,7 +551,7 @@ async function pickOne(message, current, options) {
   const typed = bail(
     await p.text({
       message: `${message}: model name or id`,
-      placeholder: 'e.g. claude-opus-5-5, fable, codex:gpt-5-codex, gemini:gemini-2.5-pro',
+      placeholder: 'e.g. claude-opus-5-5, fable, codex:gpt-5-codex, antigravity:<model>',
       initialValue: initial === '__other' ? current || '' : '',
       validate: (v) => (v?.trim() ? undefined : 'Type a model, or press Esc to go back'),
     }),
@@ -571,7 +571,7 @@ export async function pickModels(config) {
       message: 'Which models should the stations use?',
       options: [
         { value: 'session', label: 'The session model everywhere', hint: 'whatever you start Claude Code (or another agent) with' },
-        { value: 'phase', label: 'Choose for planning, building and checking', hint: 'e.g. Fable plans, Opus builds' },
+        { value: 'phase', label: 'Choose for planning, building and checking', hint: 'e.g. Fable plans, Codex builds, Antigravity reviews' },
         { value: 'station', label: 'Choose for every station' },
         Object.keys(current).length && { value: 'keep', label: 'Keep the current setup' },
       ].filter(Boolean),
@@ -590,7 +590,7 @@ export async function pickModels(config) {
   } else {
     for (const st of MODEL_STATIONS) set([st], await pickOne(st, current[st] ?? current.default, options));
   }
-  const missing = externalClis({ models }).filter((c) => !hasCommand(c));
+  const missing = externalClis({ models }).filter((c) => !hasCommand(binOf(c)));
   if (missing.length) p.log.warn(`Not installed: ${missing.map((c) => `${CLIS[c].label} (${CLIS[c].install})`).join(', ')}`);
   return models;
 }
@@ -605,7 +605,7 @@ function printModels(config) {
   console.log(`\n${pc.bold('Models per station')} ${pc.dim('(.buildline/buildline.json › models)')}\n`);
   for (const s of MODEL_STATIONS) {
     const m = modelFor(config, s);
-    const missing = m.cli !== 'claude' && !hasCommand(m.cli) ? pc.red(` ${m.cli} not installed`) : '';
+    const missing = m.cli !== 'claude' && !hasCommand(binOf(m.cli)) ? pc.red(` ${CLIS[m.cli].label} not installed`) : '';
     console.log(`  ${s.padEnd(9)} ${m.model || m.cli !== 'claude' ? pc.cyan(describeModel(m)) : pc.dim(describeModel(m))}${missing}`);
   }
   console.log();
