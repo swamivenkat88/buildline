@@ -522,8 +522,9 @@ export async function step(root, station, ref, opts = {}) {
   console.log(`${pc.yellow('▶')} ${station}${f ? ` ${pc.bold(f.id)} ${f.title}` : ''} ${pc.dim('on ' + describeModel(m))}`);
   if (!capture) return launch(root, cmd, args);
   const { code, stdout } = await launchCapture(root, cmd, args);
-  const { text, rows } = usageFromOutput(m.cli, stdout, m.model);
-  if (text) console.log(text);
+  const { text, rows, error } = usageFromOutput(m.cli, stdout, m.model);
+  if (text) (error ? console.error(pc.red(text)) : console.log(text));
+  if (error) return (process.exitCode = code || 1);
   for (const row of rows) {
     const { budget, crossed } = recordUsage(root, f.id, { ...row, station });
     const cap = budget.cap != null ? ` of $${budget.cap.toFixed(2)}` : '';

@@ -155,7 +155,8 @@ export function launchArgs({ cli, model }, prompt, { headless = false, json = fa
   if (cli === 'codex') return ['codex', [...(headless ? ['exec', ...(json ? ['--json'] : []), '--sandbox', 'workspace-write'] : []), ...(model ? ['-m', model] : []), prompt]];
   if (cli === 'gemini') return ['gemini', [...(model ? ['-m', model] : []), ...(headless ? ['--approval-mode', 'auto_edit', ...(json ? ['--output-format', 'json'] : []), '-p'] : ['-i']), prompt]];
   if (cli === 'cursor') return ['cursor-agent', [...(model ? ['-m', model] : []), ...(headless ? ['-p', '--force', ...(json ? ['--output-format', 'json'] : [])] : []), prompt]];
-  if (cli === 'antigravity') return ['agy', [...(model ? ['--model', model] : []), ...(headless ? ['-p', ...(json ? ['--output-format', 'json'] : [])] : []), prompt]];
+  // agy's -p and -i take the prompt as their value, so every other flag goes before them.
+  if (cli === 'antigravity') return ['agy', [...(model ? ['--model', model] : []), ...(headless ? ['--mode', 'accept-edits', ...(json ? ['--output-format', 'json'] : []), '-p'] : ['-i']), prompt]];
   return ['claude', [...(model ? ['--model', model] : []), ...(headless ? ['-p', prompt, '--permission-mode', 'acceptEdits'] : [prompt])]];
 }
 
@@ -165,7 +166,7 @@ const tok = (v) => Math.max(0, Number(v) || 0);
  * The text and token usage from a headless run's JSON output, per CLI:
  *   codex        JSONL events; turn.completed carries the thread's running total
  *   cursor       { type: "result", result, usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } }
- *   antigravity  { response, usage: { input_tokens, output_tokens, thinking_tokens, cache_read_tokens } }
+ *   antigravity  { response, usage: { input_tokens, output_tokens, thinking_tokens, cache_read_tokens } }, or { status: "ERROR", error } on failure
  *   gemini       { response, stats: { models: { <name>: { tokens: { prompt, candidates, cached, thoughts } } } } }
  * Returns { text, rows: [{ model, input, output, cacheRead, cacheWrite }] }; rows is empty when nothing is reported.
  */
@@ -192,6 +193,7 @@ export function usageFromOutput(cli, stdout, model = null) {
     }
     if (cli === 'antigravity') {
       const u = j.usage || {};
+      if (j.error && !tok(u.total_tokens) && !tok(u.input_tokens)) return { text: `Antigravity stopped with an error: ${j.error}`, rows: [], error: j.error };
       return { text: j.response ?? '', rows: j.usage ? [{ model: model || 'antigravity', input: tok(u.input_tokens), output: tok(u.output_tokens) + tok(u.thinking_tokens), cacheRead: tok(u.cache_read_tokens), cacheWrite: 0 }] : [] };
     }
     if (cli === 'gemini') {
