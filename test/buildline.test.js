@@ -213,7 +213,7 @@ test('models: each station can run on Claude Code, Codex or Antigravity', async 
   assert.doesNotMatch(sharedSkill('buildline-verify'), /hand it off/);
   assert.match(read(root, 'AGENTS.md'), /`antigravity` \/ `antigravity:<model>` on Antigravity/);
   // Launch commands for each agent.
-  assert.deepEqual(launchArgs(parseModel('antigravity:gemini-3-pro'), 'go', { headless: true }), ['agy', ['--model', 'gemini-3-pro', '--mode', 'accept-edits', '-p', 'go']]);
+  assert.deepEqual(launchArgs(parseModel('antigravity:gemini-3-pro'), 'go', { headless: true }), ['agy', ['--model', 'gemini-3-pro', '--mode', 'auto', '-p', 'go']]);
   assert.deepEqual(launchArgs(parseModel('codex:gpt-5-codex'), 'go'), ['codex', ['-m', 'gpt-5-codex', 'go']]);
   // The picker always offers Codex and Antigravity, installed or not.
   const { discoverModelOptions } = await import('../src/models.js');
@@ -1179,7 +1179,7 @@ test('headless runs: Codex, Cursor, Antigravity and Gemini output gives the runâ
   assert.deepEqual(usageFromOutput('gemini', gemini).rows, [{ model: 'gemini-2.5-pro', input: 60, output: 25, cacheRead: 40, cacheWrite: 0 }]);
   assert.deepEqual(usageFromOutput('cursor', 'not json'), { text: 'not json', rows: [] });
   assert.deepEqual(launchArgs({ cli: 'cursor', model: 'sonnet-4' }, 'go', { headless: true, json: true }), ['cursor-agent', ['-m', 'sonnet-4', '-p', '--force', '--output-format', 'json', 'go']]);
-  assert.deepEqual(launchArgs({ cli: 'antigravity', model: null }, 'go', { headless: true, json: true }), ['agy', ['--mode', 'accept-edits', '--output-format', 'json', '-p', 'go']]); // -p takes the prompt as its value
+  assert.deepEqual(launchArgs({ cli: 'antigravity', model: null }, 'go', { headless: true, json: true }), ['agy', ['--mode', 'auto', '--output-format', 'json', '-p', 'go']]); // -p takes the prompt as its value
   assert.deepEqual(launchArgs({ cli: 'antigravity', model: null }, 'go'), ['agy', ['-i', 'go']]);
   const agyErr = JSON.stringify({ status: 'ERROR', response: '', error: 'RESOURCE_EXHAUSTED (code 429)', usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } });
   assert.deepEqual(usageFromOutput('antigravity', agyErr), { text: 'Antigravity stopped with an error: RESOURCE_EXHAUSTED (code 429)', rows: [], error: 'RESOURCE_EXHAUSTED (code 429)' });

@@ -92,7 +92,7 @@ npx buildline step spec 004 --model opus     # one-off override
 npx buildline step build 004 --print         # show the command without running it
 ```
 
-Headless runs may edit files in the project but nothing beyond it: Claude uses `--permission-mode acceptEdits`, Codex `--sandbox workspace-write`, Antigravity `--mode accept-edits`, and Gemini `--approval-mode auto_edit`.
+Headless runs may edit files in the project but nothing beyond it: Claude uses `--permission-mode acceptEdits`, Codex `--sandbox workspace-write`, and Gemini `--approval-mode auto_edit`. Antigravity uses `--mode auto`, which also lets it run shell commands (the gates, `feature.mjs`, `git commit`) without asking, so a headless Antigravity station can finish on its own; Buildline's hooks still guard it where Antigravity runs `PreToolUse`.
 
 `npx buildline doctor` warns if a CLI you chose isn't installed.
 

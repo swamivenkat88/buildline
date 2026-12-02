@@ -156,7 +156,7 @@ export function launchArgs({ cli, model }, prompt, { headless = false, json = fa
   if (cli === 'gemini') return ['gemini', [...(model ? ['-m', model] : []), ...(headless ? ['--approval-mode', 'auto_edit', ...(json ? ['--output-format', 'json'] : []), '-p'] : ['-i']), prompt]];
   if (cli === 'cursor') return ['cursor-agent', [...(model ? ['-m', model] : []), ...(headless ? ['-p', '--force', ...(json ? ['--output-format', 'json'] : [])] : []), prompt]];
   // agy's -p and -i take the prompt as their value, so every other flag goes before them.
-  if (cli === 'antigravity') return ['agy', [...(model ? ['--model', model] : []), ...(headless ? ['--mode', 'accept-edits', ...(json ? ['--output-format', 'json'] : []), '-p'] : ['-i']), prompt]];
+  if (cli === 'antigravity') return ['agy', [...(model ? ['--model', model] : []), ...(headless ? ['--mode', 'auto', ...(json ? ['--output-format', 'json'] : []), '-p'] : ['-i']), prompt]];
   return ['claude', [...(model ? ['--model', model] : []), ...(headless ? ['-p', prompt, '--permission-mode', 'acceptEdits'] : [prompt])]];
 }
 
